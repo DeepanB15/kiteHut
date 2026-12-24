@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import ValidationError
 
 from app.code_graph.models import (
-    CODE_GRAPH_SCHEMA_VERSION,
+    SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS,
     CodeGraph,
     DiagnosticSeverity,
     GraphBuildResult,
@@ -116,11 +116,11 @@ def deserialize_graph_json(
             "graph_parse_error", "Graph JSON must contain a top-level object."
         )
     schema_version = payload.get("schema_version")
-    if schema_version != CODE_GRAPH_SCHEMA_VERSION:
+    if schema_version not in SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS:
         return None, _fatal_result(
             "graph_schema_incompatible",
             f"Unsupported schema_version {schema_version!r}; "
-            f"expected {CODE_GRAPH_SCHEMA_VERSION}.",
+            f"expected one of {SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS}.",
         )
     try:
         graph = CodeGraph.model_validate(payload)
@@ -147,7 +147,7 @@ def _looks_like_graph_artifact(path: Path) -> bool:
         return False
     return (
         isinstance(payload, dict)
-        and payload.get("schema_version") == CODE_GRAPH_SCHEMA_VERSION
+        and payload.get("schema_version") in SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS
         and isinstance(payload.get("repository"), dict)
         and isinstance(payload.get("files"), list)
         and isinstance(payload.get("symbols"), list)

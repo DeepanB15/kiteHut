@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from app.code_graph.models import CODE_GRAPH_SCHEMA_VERSION
 from app.code_graph.serialization import deserialize_graph_json
 from app.code_graph.validation import validate_graph
 from app.knowledge import (
@@ -30,7 +31,7 @@ def test_graph_json_generated_and_valid(analyzed):
     assert graph is not None and validation.valid
     assert validate_graph(graph).valid
     data = json.loads(text)
-    assert data["schema_version"] == 1
+    assert data["schema_version"] == CODE_GRAPH_SCHEMA_VERSION
     assert {f["relative_path"] for f in data["files"]} == {"pkg/__init__.py", "pkg/core.py", "pkg/util.py"}
 
 

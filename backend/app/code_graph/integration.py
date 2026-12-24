@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.code_graph.models import (
-    CODE_GRAPH_SCHEMA_VERSION,
+    SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS,
     CodeGraph,
     FileNode,
     SymbolNode,
@@ -159,7 +159,7 @@ def discover_graph_candidates(
     """
     if graph is None:
         return []
-    if getattr(graph, "schema_version", None) != CODE_GRAPH_SCHEMA_VERSION:
+    if getattr(graph, "schema_version", None) not in SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS:
         return []
 
     symbol_names = _extract_symbol_names(query)
@@ -543,7 +543,7 @@ def integrate_graph_into_retrieval(
 
     graph_valid = (
         graph is not None
-        and getattr(graph, "schema_version", None) == CODE_GRAPH_SCHEMA_VERSION
+        and getattr(graph, "schema_version", None) in SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS
     )
 
     hybrid_retriever = HybridRetriever(

@@ -8,9 +8,12 @@ Legend: **IMPLEMENTED** works and is covered by tests · **PARTIALLY IMPLEMENTED
 |---|---|---|
 | Python file/symbol discovery (classes, functions, methods) | IMPLEMENTED | `.py` only |
 | Resolved imports (in-repository) | IMPLEMENTED | third-party/unresolved imports are recorded, not treated as broken local imports |
-| Resolved calls | IMPLEMENTED (conservative) | same-file, imported functions (incl. `as` aliases and relative imports), `self`/`cls` methods, module-qualified (`mod.f()`) and same-file `Class.method()`; ambiguous/dynamic calls stay unresolved with diagnostics |
-| Relationship certainty model | IMPLEMENTED | every import/call observation is stored as a `resolved`, `ambiguous`, `unresolved`, `external` or `dynamic` record with source span, original target expression, candidate targets and a machine-readable reason |
-| Deterministic graph JSON + validation | IMPLEMENTED | |
+| Resolved calls | IMPLEMENTED (conservative) | same-file, imported functions (incl. `as` aliases and relative imports), `self`/`cls` methods (including inherited methods), zero-argument `super().method()` in instance methods and classmethods, module-qualified (`mod.f()`), same-file `Class.method()` and cross-module imported-class methods (`mod.Class.method()`, `Class.method()`); ambiguous/dynamic calls stay unresolved with diagnostics |
+| Class inheritance modelling | IMPLEMENTED (conservative) | `INHERITS` edges connect class symbols only for resolved base classes; every base expression is stored as a certainty-aware observation (`resolved`, `ambiguous`, `unresolved`, `external`). Same-file, imported, relative-imported, dotted module-alias (`mod.Base`), multiple, chained, circular, builtin and external bases are classified; no C3 MRO or runtime type inference |
+| Inherited method resolution | IMPLEMENTED (conservative) | `self.method()`/`cls.method()` search the class's own methods first, then resolved base classes; multiple candidates stay ambiguous and an incomplete hierarchy never resolves confidently |
+| `super()` resolution | IMPLEMENTED (conservative, zero-argument only) | eligible ordinary instance methods and classmethods; static methods, nested functions, explicit-argument forms, missing parent methods and incomplete hierarchies stay uncertain with documented reasons |
+| Relationship certainty model | IMPLEMENTED | every import/call/inheritance observation is stored as a `resolved`, `ambiguous`, `unresolved`, `external` or `dynamic` record with source span, original target expression, candidate targets and a machine-readable reason |
+| Deterministic graph JSON + validation | IMPLEMENTED | schema version 2 (adds `INHERITS`); schema-1 artifacts still load; validation checks relationship sources, resolved targets, ambiguous candidates, node types, unique IDs and resolution contracts |
 | Graph queries (symbol lookup, callers/callees, imports/dependents) | IMPLEMENTED | |
 | Dependency impact analysis (`impacted_files`, `impacted_symbols`) | IMPLEMENTED (library API) | bounded reverse traversal over resolved edges; **no CLI/MCP command exposes it yet** |
 | Bounded graph traversal (`kitehut traverse`, `kitehut_traverse`) | IMPLEMENTED | direction, depth, edge-kind filter, exclusions, combined `max_results`, paths, provenance; exact truncation semantics and unresolved/ambiguous edge contracts documented in `docs/integrations/MCP.md` |
@@ -44,8 +47,32 @@ Records keep the source file, line and column span, source hash, original
 target expression, candidate IDs, resolution method and reason code. There are
 no numeric confidence scores: the state is the certainty. `kitehut_find_callers`
 and `kitehut_find_callees` report confirmed, potential and unresolved references
-separately; impact analysis reports uncertain relationships at changed files as
-unknown impacts and never as confirmed dependency paths.
+separately; impact analysis reports uncertain relationships at changed files -
+and uncertain relationships in other files whose candidates point at a changed
+symbol or file - as `graph.unknown_impacts` and never as confirmed dependency
+paths. `external` records are excluded from unknown impacts.
+
+### Inheritance and `super()` certainty
+
+A base expression resolves only when exactly one internal class is proven, using
+the same import-binding context as import/call resolution. When local class
+declarations and an import binding with the same name conflict, the base is
+ambiguous when at least two class candidates exist, otherwise unresolved with
+reason `conflicting_binding`. Unknown bases are `unresolved`
+(`base_unresolved`); builtin (`builtin_base`) and out-of-repository
+(`external_dependency`) bases are `external`. Self-inheritance is unresolved
+(`self_inheritance`) and never creates a self-edge; larger cycles resolve their
+declared base edges, and method lookup stops on cycles.
+
+`super().method()` resolves only for zero-argument `super()` inside a direct
+ordinary instance method or classmethod of a class with a complete, resolved
+inheritance hierarchy. It searches the base classes (not the current class),
+skips static methods (`super_in_static_method`), nested functions
+(`super_in_nested_function`), explicit-argument forms (`super_with_arguments`)
+and calls without a statically known class (`unsupported_super_scope`), and
+reports `parent_method_not_found` or `incomplete_hierarchy` instead of
+guessing. Ambiguous `super()` call candidates are method declaration symbol
+IDs, never base-class IDs. This is not full Python MRO or runtime dispatch.
 
 ## Integrations
 | Feature | Status | Notes |

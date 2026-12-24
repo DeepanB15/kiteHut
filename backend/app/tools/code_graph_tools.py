@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.agent.permissions.policies import PermissionType, RiskLevel
 from app.code_graph import (
-    CODE_GRAPH_SCHEMA_VERSION,
+    SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS,
     CodeGraphBuilder,
     GraphBuildStatus,
     SymbolNode,
@@ -166,14 +166,14 @@ def _load_graph(root: Path) -> _GraphAccess:
             graph=None,
             error="Code Graph build failed for this repository.",
         )
-    if graph.schema_version != CODE_GRAPH_SCHEMA_VERSION:
+    if graph.schema_version not in SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS:
         return _GraphAccess(
             root=root,
             result=result,
             graph=None,
             error=(
                 f"Code Graph schema {graph.schema_version} is not supported "
-                f"(expected {CODE_GRAPH_SCHEMA_VERSION})."
+                f"(expected one of {SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS})."
             ),
         )
     return _GraphAccess(root=root, result=result, graph=graph)

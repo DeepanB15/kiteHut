@@ -36,7 +36,10 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-CODE_GRAPH_SCHEMA_VERSION = 1
+CODE_GRAPH_SCHEMA_VERSION = 2
+#: Schema versions this release can read.  Schema 1 artifacts predate
+#: ``INHERITS`` observations; they load with empty defaults for new fields.
+SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS = (1, CODE_GRAPH_SCHEMA_VERSION)
 IDENTITY_VERSION = "v1"
 
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
@@ -81,6 +84,7 @@ class EdgeKind(str, Enum):
     DEFINES = "defines"
     IMPORTS = "imports"
     CALLS = "calls"
+    INHERITS = "inherits"
 
 
 class ResolutionKind(str, Enum):
@@ -124,6 +128,7 @@ class ProvenanceKind(str, Enum):
     DECLARATION = "declaration"
     IMPORT_STATEMENT = "import_statement"
     CALL_SITE = "call_site"
+    INHERITANCE = "inheritance"
 
 class DiscoveryMethod(str, Enum):
     """Where this edge's provenance comes from — only values the engine can actually establish."""
@@ -869,6 +874,8 @@ class GraphEdge(_GraphModel):
             self.discovery_method = DiscoveryMethod.EXTRACTED
         elif self.provenance_kind == ProvenanceKind.CALL_SITE:
             self.discovery_method = DiscoveryMethod.EXTRACTED
+        elif self.provenance_kind == ProvenanceKind.INHERITANCE:
+            self.discovery_method = DiscoveryMethod.EXTRACTED
         else:
             # Default for any other combination
             self.discovery_method = DiscoveryMethod.EXTRACTED
@@ -896,6 +903,8 @@ class GraphEdge(_GraphModel):
             expected_provenance = ProvenanceKind.DECLARATION
         elif self.kind == EdgeKind.IMPORTS:
             expected_provenance = ProvenanceKind.IMPORT_STATEMENT
+        elif self.kind == EdgeKind.INHERITS:
+            expected_provenance = ProvenanceKind.INHERITANCE
         else:  # EdgeKind.CALLS
             expected_provenance = ProvenanceKind.CALL_SITE
 
@@ -909,6 +918,11 @@ class GraphEdge(_GraphModel):
         if self.kind == EdgeKind.CALLS:
             if not _is_symbol_id(self.source_id) or not _is_symbol_id(self.target_id):
                 raise ValueError("CALLS edges must connect two canonical symbol IDs.")
+        if self.kind == EdgeKind.INHERITS:
+            if not _is_symbol_id(self.source_id) or not _is_symbol_id(self.target_id):
+                raise ValueError(
+                    "INHERITS edges must connect two canonical symbol IDs."
+                )
 
         # Determine statement-backed and column requirements per edge type
         if self.kind == EdgeKind.CONTAINS and is_repository_containment:
@@ -921,6 +935,9 @@ class GraphEdge(_GraphModel):
             statement_backed = False
             required_columns = False
         elif self.kind == EdgeKind.IMPORTS:
+            statement_backed = True
+            required_columns = True
+        elif self.kind == EdgeKind.INHERITS:
             statement_backed = True
             required_columns = True
         else:  # EdgeKind.CALLS
@@ -1065,14 +1082,33 @@ class RelationshipObservation(_GraphModel):
 
     @model_validator(mode="after")
     def _validate_certainty_and_identity(self) -> "RelationshipObservation":
-        if self.kind not in (EdgeKind.IMPORTS, EdgeKind.CALLS):
+        if self.kind not in (
+            EdgeKind.IMPORTS,
+            EdgeKind.CALLS,
+            EdgeKind.INHERITS,
+        ):
             raise ValueError(
-                "Relationship observations support only IMPORTS and CALLS kinds."
+                "Relationship observations support only IMPORTS, CALLS and "
+                "INHERITS kinds."
             )
-        if self.kind == EdgeKind.CALLS and not _is_symbol_id(self.source_id):
-            raise ValueError("CALLS observations require a canonical symbol source_id.")
+        if self.kind in (EdgeKind.CALLS, EdgeKind.INHERITS) and not _is_symbol_id(
+            self.source_id
+        ):
+            raise ValueError(
+                f"{self.kind.value.upper()} observations require a canonical "
+                "symbol source_id."
+            )
         if self.kind == EdgeKind.IMPORTS and not _is_file_id(self.source_id):
             raise ValueError("IMPORTS observations require a canonical file source_id.")
+        if self.kind == EdgeKind.INHERITS:
+            if self.target_id is not None and not _is_symbol_id(self.target_id):
+                raise ValueError(
+                    "INHERITS observations require a canonical symbol target_id."
+                )
+            if any(not _is_symbol_id(value) for value in self.candidate_ids):
+                raise ValueError(
+                    "INHERITS candidate_ids must be canonical symbol IDs."
+                )
 
         if self.resolution == RelationshipResolution.RESOLVED:
             if self.target_id is None:
@@ -1157,7 +1193,10 @@ class RelationshipObservation(_GraphModel):
 class CodeGraph(_GraphModel):
     """Canonical in-memory graph for one repository snapshot."""
 
-    schema_version: int = Field(default=CODE_GRAPH_SCHEMA_VERSION, ge=1)
+    schema_version: int = Field(
+        default=CODE_GRAPH_SCHEMA_VERSION,
+        ge=min(SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS),
+    )
     repository: RepositoryNode
     files: List[FileNode] = Field(default_factory=list)
     symbols: List[SymbolNode] = Field(default_factory=list)
@@ -1175,6 +1214,11 @@ class CodeGraph(_GraphModel):
 
     @model_validator(mode="after")
     def _validate_graph(self) -> "CodeGraph":
+        if self.schema_version not in SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS:
+            raise ValueError(
+                f"Unsupported schema_version {self.schema_version!r}; "
+                f"expected one of {SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS}."
+            )
         if self.source_digest is None:
             self.source_digest = self.repository.source_digest
         elif self.source_digest != self.repository.source_digest:
@@ -1568,6 +1612,7 @@ class CallSite(_GraphModel):
 
 __all__ = [
     "CODE_GRAPH_SCHEMA_VERSION",
+    "SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS",
     "IDENTITY_VERSION",
     "NodeKind",
     "SymbolKind",

@@ -24,6 +24,7 @@ diagnostics alone do not downgrade a build.
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Optional
 
@@ -43,6 +44,7 @@ from app.code_graph.models import (
     SymbolDeclaration,
     SymbolNode,
 )
+from app.code_graph.parsing import ParsingOwner
 from app.code_graph.python_extractor import PythonASTExtractor
 from app.code_graph.relationships import RelationshipExtractor
 from app.code_graph.validation import validate_graph
@@ -115,6 +117,9 @@ class CodeGraphBuilder:
         source_digest = scan.graph.source_digest
         file_nodes = list(scan.graph.files)
 
+        # Create a parsing owner to ensure one parse per source file per build.
+        owner = ParsingOwner()
+
         # 2. Extract ---------------------------------------------------------
         declarations: list[SymbolDeclaration] = []
         syntax_error_files: set[str] = set()
@@ -122,7 +127,7 @@ class CodeGraphBuilder:
 
         for source_file in source_files:
             try:
-                found = self.extractor.extract(source_file)
+                found = self.extractor.extract(source_file, owner=owner)
             except SyntaxError as exc:
                 syntax_error_files.add(source_file.relative_path)
                 # The extractor re-raises with a path-prefixed message.  Use
@@ -171,9 +176,21 @@ class CodeGraphBuilder:
 
         # 3. Resolve relationships -------------------------------------------
         try:
-            relationship = self.relationship_extractor.extract(
-                source_files, declarations, repository_id
-            )
+            extract = self.relationship_extractor.extract
+            try:
+                supports_owner = "owner" in inspect.signature(extract).parameters
+            except (TypeError, ValueError):
+                supports_owner = False
+            if supports_owner:
+                relationship = extract(
+                    source_files, declarations, repository_id, owner=owner
+                )
+            else:
+                # Custom extractors written against the original 3-argument
+                # contract keep working; they parse on their own.
+                relationship = extract(
+                    source_files, declarations, repository_id
+                )
         except Exception as exc:  # fail-safe: surface, never crash the build
             return GraphBuildResult(
                 graph=None,

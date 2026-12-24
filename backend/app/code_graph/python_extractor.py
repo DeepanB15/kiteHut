@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 from typing import Any, List, Optional, Tuple
 
+from app.code_graph.parsing import ParsingOwner
 from app.code_graph.models import (
     GraphDiagnostic,
     SourceFile,
@@ -520,6 +521,17 @@ class _ExtractorVisitor(ast.NodeVisitor):
         return _byte_offset_to_column(raw_offset, self.raw_bytes, lineno)
 
 
+def _extract_declarations_from_parsed(
+    parsed,
+) -> List[SymbolDeclaration]:
+    """Run the declaration visitor over an already-parsed source record."""
+    if parsed.tree is None:
+        return []
+    visitor = _ExtractorVisitor(parsed.relative_path, parsed.raw_bytes)
+    visitor.visit(parsed.tree)
+    return visitor.declarations
+
+
 # ---------------------------------------------------------------------------
 # Core extractor
 # ---------------------------------------------------------------------------
@@ -528,18 +540,15 @@ class _ExtractorVisitor(ast.NodeVisitor):
 class PythonASTExtractor:
     """Extract deterministic ``SymbolDeclaration`` records from a ``SourceFile``."""
 
-    def extract(self, source_file: SourceFile) -> List[SymbolDeclaration]:
+    def extract(
+        self,
+        source_file: SourceFile,
+        owner: Optional[ParsingOwner] = None,
+    ) -> List[SymbolDeclaration]:
         """Extract symbol declarations from a ``SourceFile``.
 
-        Parameters
-        ----------
-        source_file : SourceFile
-            A discovered, readable Python source file.
-
-        Returns
-        -------
-        list[SymbolDeclaration]
-            Declarations found in the file, ordered by AST preorder traversal.
+        When ``owner`` is supplied, the parsed tree is taken from (or stored
+        in) that build-scoped cache instead of being parsed again.
 
         Raises
         ------
@@ -550,56 +559,34 @@ class PythonASTExtractor:
         if not isinstance(source_file, SourceFile):
             raise TypeError("extract expects a SourceFile instance.")
 
-        # ``SourceFile.content`` is already decoded text; parse it directly so
-        # the offsets and line splits used by the AST always line up with the
-        # text the visitor consults for column conversion.
-        text = source_file.content if isinstance(source_file.content, str) else source_file.content.decode("utf-8")
-        raw = text.encode("utf-8")
-
-        # Parse the already-decoded content.  On failure, re-raise the
-        # SyntaxError preserving all structured fields so callers (batch or
-        # single) can convert it into diagnostics without losing information.
-        try:
-            tree = ast.parse(text, filename=str(source_file.relative_path))
-        except SyntaxError as exc:
-            raise SyntaxError(
-                f"Syntax error in {source_file.relative_path}: {exc.msg} "
-                f"(line {exc.lineno}, offset {exc.offset})",
-                (
-                    exc.filename,
-                    exc.lineno,
-                    exc.offset,
-                    exc.text,
-                ),
-            ) from exc
-
-        visitor = _ExtractorVisitor(str(source_file.relative_path), raw)
-        visitor.visit(tree)
-
-        return visitor.declarations
+        owner = owner or ParsingOwner()
+        parsed = owner.parse(source_file)
+        if parsed.has_syntax_error or parsed.tree is None:
+            raise parsed.syntax_error() from parsed.error_origin
+        return _extract_declarations_from_parsed(parsed)
 
     # -- batch helper -----------------------------------------------------
 
     @staticmethod
     def extract_batch(
         source_files: List[SourceFile],
+        owner: Optional[ParsingOwner] = None,
     ) -> List[Tuple[SourceFile, List[SymbolDeclaration], List[GraphDiagnostic]]]:
         """Extract from multiple files; returns ``(source_file, declarations, diagnostics)``
         triples.
 
         Malformed files do not abort extraction of the remaining files: the
-        ``SyntaxError`` is captured as a structured ``syntax_error``
+        parse failure is captured as a structured ``syntax_error``
         :class:`~app.code_graph.models.GraphDiagnostic` (severity ``error``)
         in the file's diagnostics list, and its declarations list is empty.
         Parse failures are never silently treated as files with no
         declarations.
         """
         results: List[Tuple[SourceFile, List[SymbolDeclaration], List[GraphDiagnostic]]] = []
+        owner = owner or ParsingOwner()
         for sf in source_files:
-            try:
-                decls = PythonASTExtractor().extract(sf)
-                results.append((sf, decls, []))
-            except SyntaxError as exc:
+            parsed = owner.parse(sf)
+            if parsed.has_syntax_error or parsed.tree is None:
                 results.append(
                     (
                         sf,
@@ -608,16 +595,20 @@ class PythonASTExtractor:
                             GraphDiagnostic(
                                 code="syntax_error",
                                 message=(
-                                    f"Syntax error in {sf.relative_path}: {exc.msg} "
-                                    f"(line {exc.lineno}, offset {exc.offset})"
+                                    f"Syntax error in {sf.relative_path}: "
+                                    f"{parsed.error_message} "
+                                    f"(line {parsed.error_line}, "
+                                    f"offset {parsed.error_offset})"
                                 ),
                                 severity="error",
-                                relative_path=str(sf.relative_path),
-                                line=getattr(exc, "lineno", None),
+                                relative_path=sf.relative_path,
+                                line=parsed.error_line,
                             )
                         ],
                     )
                 )
+                continue
+            results.append((sf, _extract_declarations_from_parsed(parsed), []))
         return results
 
 

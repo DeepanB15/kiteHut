@@ -153,6 +153,27 @@ def _call_edge(
     )
 
 
+def _inherits_edge(
+    subclass_path: str,
+    subclass_name: str,
+    base_path: str,
+    base_name: str,
+) -> GraphEdge:
+    return GraphEdge(
+        repository_id=REPO_ID,
+        source_id=_sid(subclass_path, subclass_name, SymbolKind.CLASS),
+        target_id=_sid(base_path, base_name, SymbolKind.CLASS),
+        kind=EdgeKind.INHERITS,
+        provenance_kind=ProvenanceKind.INHERITANCE,
+        source_file=subclass_path,
+        source_hash=_hash(f"content:{subclass_path}"),
+        start_line=1,
+        end_line=1,
+        start_column=1,
+        end_column=20,
+    )
+
+
 def _defines_edge(file_path: str, symbol_name: str) -> GraphEdge:
     return GraphEdge(
         repository_id=REPO_ID,
@@ -493,6 +514,39 @@ def test_incoming_versus_outgoing_direction_and_edge_orientation():
 
 
 # ---------------------------------------------------------------------------
+# 6b. Inheritance edges never propagate impact
+# ---------------------------------------------------------------------------
+
+
+def test_inherits_edges_never_propagate_confirmed_impact():
+    graph = _graph(
+        files=[_file("base.py"), _file("sub.py")],
+        symbols=[
+            _symbol("base.py", "Base", SymbolKind.CLASS),
+            _symbol("sub.py", "Sub", SymbolKind.CLASS),
+        ],
+        edges=[_inherits_edge("sub.py", "Sub", "base.py", "Base")],
+    )
+
+    result = _service(
+        graph,
+        Changeset.empty("."),
+        config={"changed_symbols": ["base.py::Base"]},
+    )
+
+    assert list(result.changed_nodes) == [
+        _sid("base.py", "Base", SymbolKind.CLASS)
+    ]
+    assert result.impacted_nodes == {}
+    assert result.direct_impacts == []
+    assert result.transitive_impacts == []
+    assert _records(result) == []
+    assert all(record["edge_kind"] != "inherits" for record in _records(result))
+    assert _sid("sub.py", "Sub", SymbolKind.CLASS) not in result.impacted_nodes
+    assert _fid("sub.py") not in result.impacted_nodes
+
+
+# ---------------------------------------------------------------------------
 # 7. Cycles
 # ---------------------------------------------------------------------------
 
@@ -816,8 +870,10 @@ def test_depth_limits():
         analyse(-2)
     with pytest.raises(ValueError, match="max_results must be >= 1"):
         _service(graph, _changeset(), config={"max_results": 0})
-    with pytest.raises(ValueError, match="structural edges"):
+    with pytest.raises(ValueError, match="never propagate impact"):
         _service(graph, _changeset(), config={"kinds": [EdgeKind.CONTAINS]})
+    with pytest.raises(ValueError, match="inherits"):
+        _service(graph, _changeset(), config={"kinds": [EdgeKind.INHERITS]})
     with pytest.raises(ValueError, match="Unknown traversal_config key"):
         _service(graph, _changeset(), config={"depth": 3})
     with pytest.raises(TypeError):

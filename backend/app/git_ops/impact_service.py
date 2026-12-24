@@ -1215,6 +1215,16 @@ class ImpactWorkflow:
         # confirmed dependencies.  These are reported separately so an
         # unresolved or ambiguous relationship never reads as a known path.
         changed_paths_for_unknown = {record["path"] for record in mapped_changes}
+        changed_paths_for_unknown.update(
+            record["path"] for record in changed_symbols
+        )
+        changed_node_ids = {
+            record["node_id"] for record in changed_symbols
+        }
+        for record in mapped_changes:
+            if record.get("node_id"):
+                changed_node_ids.add(record["node_id"])
+            changed_node_ids.update(record.get("symbol_ids", ()))
         unknown_impacts: List[Dict[str, Any]] = []
         seen_unknown: set = set()
         for relationship in getattr(graph, "relationships", []):
@@ -1222,14 +1232,33 @@ class ImpactWorkflow:
             # unknown local impact; only genuinely uncertain states count.
             if relationship.resolution.value in ("resolved", "external"):
                 continue
-            if relationship.relative_path not in changed_paths_for_unknown:
+            source_at_change = (
+                relationship.relative_path in changed_paths_for_unknown
+                or relationship.source_id in changed_node_ids
+            )
+            # A relationship in another file may still point at a changed
+            # symbol/file (for example an ambiguous call or base-class
+            # candidate).  It is uncertain impact, never a dependency path.
+            incoming_ids = list(relationship.candidate_ids)
+            if relationship.target_id is not None:
+                incoming_ids.append(relationship.target_id)
+            affects_change = any(
+                node_id in changed_node_ids for node_id in incoming_ids
+            )
+            if not (source_at_change or affects_change):
                 continue
             if relationship.id in seen_unknown:
                 continue
             seen_unknown.add(relationship.id)
+            scope: List[str] = []
+            if source_at_change:
+                scope.append("changed_source")
+            if affects_change:
+                scope.append("incoming_uncertain")
             unknown_impacts.append(
                 {
                     **relationship.to_summary(),
+                    "scope": scope,
                     "candidate_symbols": [
                         {
                             "qualified_name": symbol.qualified_name,

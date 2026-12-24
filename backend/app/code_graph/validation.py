@@ -48,7 +48,9 @@ from app.code_graph.models import (
     GraphEdge,
     GraphValidationResult,
     ProvenanceKind,
+    RelationshipResolution,
     ResolutionKind,
+    SymbolKind,
     SymbolNode,
     compute_file_id,
     compute_symbol_id,
@@ -59,6 +61,18 @@ from app.code_graph.models import (
 ERROR = DiagnosticSeverity.ERROR
 FATAL = DiagnosticSeverity.FATAL
 WARNING = DiagnosticSeverity.WARNING
+
+#: Symbol kinds a resolved or candidate CALLS target may have: callables and
+#: classes (constructor calls).
+CALLABLE_TARGET_KINDS = frozenset(
+    {
+        SymbolKind.FUNCTION,
+        SymbolKind.ASYNC_FUNCTION,
+        SymbolKind.METHOD,
+        SymbolKind.ASYNC_METHOD,
+        SymbolKind.CLASS,
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +231,8 @@ def validate_edge_endpoints(graph: CodeGraph) -> Tuple[bool, List[GraphDiagnosti
     diagnostics: List[GraphDiagnostic] = []
 
     file_ids = set(_file_by_id(graph))
-    symbol_ids = set(_symbol_by_id(graph))
+    symbols = _symbol_by_id(graph)
+    symbol_ids = set(symbols)
     repository_id = _repository_node_id(graph)
 
     for edge in graph.edges:
@@ -238,9 +253,21 @@ def validate_edge_endpoints(graph: CodeGraph) -> Tuple[bool, List[GraphDiagnosti
         elif kind == EdgeKind.IMPORTS:
             source_ok = source_id in file_ids
             target_ok = target_id in file_ids
+        elif kind == EdgeKind.INHERITS:
+            source_ok = (
+                source_id in symbol_ids
+                and symbols[source_id].kind == SymbolKind.CLASS
+            )
+            target_ok = (
+                target_id in symbol_ids
+                and symbols[target_id].kind == SymbolKind.CLASS
+            )
         else:  # EdgeKind.CALLS
             source_ok = source_id in symbol_ids
-            target_ok = target_id in symbol_ids
+            target_ok = (
+                target_id in symbol_ids
+                and symbols[target_id].kind in CALLABLE_TARGET_KINDS
+            )
 
         if not source_ok:
             diagnostics.append(
@@ -284,6 +311,7 @@ def validate_repository_ownership(
         *[("file", node) for node in graph.files],
         *[("symbol", node) for node in graph.symbols],
         *[("edge", edge) for edge in graph.edges],
+        *[("relationship", item) for item in graph.relationships],
     ):
         if entity.repository_id != repository_id:
             diagnostics.append(
@@ -525,7 +553,11 @@ def validate_source_spans(graph: CodeGraph) -> Tuple[bool, List[GraphDiagnostic]
             )
 
     for edge in graph.edges:
-        require_columns = edge.kind in (EdgeKind.IMPORTS, EdgeKind.CALLS)
+        require_columns = edge.kind in (
+            EdgeKind.IMPORTS,
+            EdgeKind.CALLS,
+            EdgeKind.INHERITS,
+        )
         message = _check_span(
             edge.start_line,
             edge.end_line,
@@ -681,6 +713,8 @@ def _expected_provenance(edge: GraphEdge, repository_id: str) -> ProvenanceKind:
         return ProvenanceKind.DECLARATION
     if edge.kind == EdgeKind.IMPORTS:
         return ProvenanceKind.IMPORT_STATEMENT
+    if edge.kind == EdgeKind.INHERITS:
+        return ProvenanceKind.INHERITANCE
     return ProvenanceKind.CALL_SITE
 
 
@@ -813,6 +847,200 @@ def _is_recursive_call_edge(edge: GraphEdge, symbols: dict) -> bool:
     return True
 
 
+def validate_relationships(
+    graph: CodeGraph,
+) -> Tuple[bool, List[GraphDiagnostic]]:
+    """Report invalid relationship records and resolution-contract violations.
+
+    Checks every observation independently of whether it became an edge:
+    unique IDs, existing sources, existing resolved targets, existing
+    ambiguous candidates, node kinds valid for the relationship kind, and the
+    certainty contract (resolved: one target; ambiguous: >=2 candidates;
+    unresolved/external/dynamic: no target, no candidates, a reason).
+    Invalid records are reported, never repaired.
+    """
+    diagnostics: List[GraphDiagnostic] = []
+    files = _file_by_id(graph)
+    symbols = _symbol_by_id(graph)
+    seen_ids: set = set()
+
+    for relationship in graph.relationships:
+        rel_id = relationship.id
+        context = {
+            "entity_id": rel_id,
+            "relative_path": relationship.relative_path,
+            "line": relationship.start_line,
+        }
+        if rel_id is not None:
+            if rel_id in seen_ids:
+                diagnostics.append(
+                    _error(
+                        "duplicate_relationship_id",
+                        f"Duplicate relationship ID '{rel_id}'.",
+                        **context,
+                    )
+                )
+            seen_ids.add(rel_id)
+
+        kind = relationship.kind
+        if kind not in (
+            EdgeKind.IMPORTS,
+            EdgeKind.CALLS,
+            EdgeKind.INHERITS,
+        ):
+            diagnostics.append(
+                _error(
+                    "invalid_relationship_kind",
+                    f"Relationship '{rel_id}' has unsupported kind "
+                    f"'{getattr(kind, 'value', kind)}'.",
+                    **context,
+                )
+            )
+            continue
+
+        # Source validity.
+        if kind == EdgeKind.IMPORTS:
+            source_ok = relationship.source_id in files
+        elif kind == EdgeKind.INHERITS:
+            source_symbol = symbols.get(relationship.source_id)
+            source_ok = (
+                source_symbol is not None
+                and source_symbol.kind == SymbolKind.CLASS
+            )
+        else:  # CALLS
+            source_ok = relationship.source_id in symbols
+        if not source_ok:
+            diagnostics.append(
+                _error(
+                    "invalid_relationship_source",
+                    f"{kind.value.upper()} relationship '{rel_id}' source "
+                    f"'{relationship.source_id}' is not a valid "
+                    f"{kind.value.upper()} source in the graph.",
+                    **context,
+                )
+            )
+
+        def _target_valid(target_id: str) -> bool:
+            if kind == EdgeKind.IMPORTS:
+                return target_id in files
+            symbol = symbols.get(target_id)
+            if symbol is None:
+                return False
+            if kind == EdgeKind.INHERITS:
+                return symbol.kind == SymbolKind.CLASS
+            return symbol.kind in CALLABLE_TARGET_KINDS
+
+        resolution = relationship.resolution
+        if resolution == RelationshipResolution.RESOLVED:
+            if relationship.target_id is None or relationship.candidate_ids:
+                diagnostics.append(
+                    _error(
+                        "invalid_relationship_contract",
+                        f"Resolved {kind.value.upper()} relationship '{rel_id}' "
+                        "must have exactly one target_id and no candidates.",
+                        **context,
+                    )
+                )
+            elif relationship.target_id not in (
+                files if kind == EdgeKind.IMPORTS else symbols
+            ):
+                diagnostics.append(
+                    _error(
+                        "invalid_relationship_target",
+                        f"Resolved {kind.value.upper()} relationship '{rel_id}' "
+                        f"target '{relationship.target_id}' is not present in "
+                        "the graph.",
+                        **context,
+                    )
+                )
+            elif not _target_valid(relationship.target_id):
+                diagnostics.append(
+                    _error(
+                        "invalid_relationship_target",
+                        f"Resolved {kind.value.upper()} relationship '{rel_id}' "
+                        f"target '{relationship.target_id}' has an invalid node "
+                        "type for this relationship kind.",
+                        **context,
+                    )
+                )
+        elif resolution == RelationshipResolution.AMBIGUOUS:
+            if relationship.target_id is not None:
+                diagnostics.append(
+                    _error(
+                        "invalid_relationship_contract",
+                        f"Ambiguous {kind.value.upper()} relationship '{rel_id}' "
+                        "must not claim a confirmed target_id.",
+                        **context,
+                    )
+                )
+            if len(relationship.candidate_ids) < 2:
+                diagnostics.append(
+                    _error(
+                        "invalid_relationship_contract",
+                        f"Ambiguous {kind.value.upper()} relationship '{rel_id}' "
+                        "requires at least two candidate IDs.",
+                        **context,
+                    )
+                )
+            if len(set(relationship.candidate_ids)) != len(
+                relationship.candidate_ids
+            ):
+                diagnostics.append(
+                    _error(
+                        "invalid_relationship_contract",
+                        f"Ambiguous {kind.value.upper()} relationship '{rel_id}' "
+                        "candidate_ids contain duplicates.",
+                        **context,
+                    )
+                )
+            for candidate_id in relationship.candidate_ids:
+                if candidate_id not in (
+                    files if kind == EdgeKind.IMPORTS else symbols
+                ):
+                    diagnostics.append(
+                        _error(
+                            "invalid_relationship_candidate",
+                            f"Ambiguous {kind.value.upper()} relationship "
+                            f"'{rel_id}' candidate '{candidate_id}' is not "
+                            "present in the graph.",
+                            **context,
+                        )
+                    )
+                elif not _target_valid(candidate_id):
+                    diagnostics.append(
+                        _error(
+                            "invalid_relationship_candidate",
+                            f"Ambiguous {kind.value.upper()} relationship "
+                            f"'{rel_id}' candidate '{candidate_id}' has an "
+                            "invalid node type for this relationship kind.",
+                            **context,
+                        )
+                    )
+        else:
+            if relationship.target_id is not None or relationship.candidate_ids:
+                diagnostics.append(
+                    _error(
+                        "invalid_relationship_contract",
+                        f"{resolution.value.capitalize()} "
+                        f"{kind.value.upper()} relationship '{rel_id}' must not "
+                        "have a target or candidates.",
+                        **context,
+                    )
+                )
+            if not relationship.reason:
+                diagnostics.append(
+                    _error(
+                        "invalid_relationship_contract",
+                        f"{resolution.value.capitalize()} "
+                        f"{kind.value.upper()} relationship '{rel_id}' requires "
+                        "a reason code.",
+                        **context,
+                    )
+                )
+
+    return not diagnostics, diagnostics
+
+
 def detect_contradictions(graph: CodeGraph) -> List[GraphDiagnostic]:
     """Report invalid self-referencing edges and duplicate structural facts."""
     diagnostics: List[GraphDiagnostic] = []
@@ -848,6 +1076,7 @@ _CHECKS: Tuple[Callable[[CodeGraph], Tuple[bool, List[GraphDiagnostic]]], ...] =
     validate_source_spans,
     validate_structural_consistency,
     validate_provenance_consistency,
+    validate_relationships,
 )
 
 
@@ -921,4 +1150,5 @@ __all__ = [
     "validate_repository_ownership",
     "validate_source_spans",
     "validate_structural_consistency",
+    "validate_relationships",
 ]

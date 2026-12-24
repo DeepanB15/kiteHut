@@ -157,7 +157,7 @@ Tasks are dependency ordered. The listed interfaces are proposed public/internal
 
 **Tests**
 - Inject duplicate IDs, missing endpoints, wrong repository IDs, unknown file/symbol references, negative/reversed/out-of-bounds spans, inconsistent hashes and malformed edge types.
-- Structural edges are validated against their edge-type-specific provenance: repository-to-file containment has discovered path/file hash; lexical containment and definitions have child declaration span/hash; imports and calls have statement span/hash.
+- Structural edges are validated against their edge-type-specific provenance: repository-to-file containment has discovered path/file hash; lexical containment and definitions have child declaration span/hash; imports and calls have statement span/hash; inheritance edges have the subclass declaration span/hash and `inheritance` provenance.
 - Verify diagnostics name the exact entity and failed rule.
 
 **Acceptance**

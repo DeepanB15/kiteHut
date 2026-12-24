@@ -23,7 +23,9 @@ Impact therefore propagates only along **incoming dependency edges**
 transitively impacted.  ``CONTAINS`` and ``DEFINES`` are structural, not
 dependency edges: they are used only to expand a changed file into the symbols
 it declares.  They never propagate impact away from a change, so a file that
-``B`` imports is **not** reported as impacted.
+``B`` imports is **not** reported as impacted.  ``INHERITS`` edges are also
+excluded from propagation: a base-class change does **not** report its
+subclasses as impacted.
 
 Resolution honesty
 ------------------
@@ -253,9 +255,8 @@ class ImpactAnalysisService:
                 raise ValueError(
                     "kinds may only restrict dependency edges "
                     f"({', '.join(sorted(k.value for k in DEPENDENCY_EDGE_KINDS))}); "
-                    "structural edges "
-                    f"({', '.join(sorted(k.value for k in invalid))}) "
-                    "never propagate impact."
+                    "these edge kinds never propagate impact: "
+                    f"{', '.join(sorted(k.value for k in invalid))}."
                 )
             dependency_kinds = coerced
 

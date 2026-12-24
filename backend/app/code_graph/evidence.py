@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.code_graph.models import (
-    CODE_GRAPH_SCHEMA_VERSION,
+    SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS,
     CodeGraph,
     FileNode,
     ResolutionKind,
@@ -319,7 +319,7 @@ def collect_graph_evidence(
     root = Path(repository_root).resolve()
     schema_valid = (
         graph is not None
-        and getattr(graph, "schema_version", None) == CODE_GRAPH_SCHEMA_VERSION
+        and getattr(graph, "schema_version", None) in SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS
     )
     # A graph is authoritative only when it describes the same repository
     # context we are verifying.  A graph built for another root must not

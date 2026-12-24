@@ -17,6 +17,7 @@ from app.code_graph.discovery import (
 )
 from app.code_graph.models import (
     CODE_GRAPH_SCHEMA_VERSION,
+    SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS,
     IDENTITY_VERSION,
     CallSite,
     CodeGraph,
@@ -74,6 +75,7 @@ from app.code_graph.validation import (
     validate_graph,
     validate_node_ids,
     validate_provenance_consistency,
+    validate_relationships,
     validate_repository_ownership,
     validate_source_spans,
     validate_structural_consistency,
@@ -81,6 +83,7 @@ from app.code_graph.validation import (
 
 __all__ = [
     "CODE_GRAPH_SCHEMA_VERSION",
+    "SUPPORTED_CODE_GRAPH_SCHEMA_VERSIONS",
     "IDENTITY_VERSION",
     "NodeKind",
     "SymbolKind",
@@ -124,6 +127,7 @@ __all__ = [
     "validate_source_spans",
     "validate_structural_consistency",
     "validate_provenance_consistency",
+    "validate_relationships",
     "detect_contradictions",
     "find_symbols",
     "callers",

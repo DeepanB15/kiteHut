@@ -19,7 +19,7 @@ kitehut mcp /path/to/project --allow-agent-tools   # opt in to tools that write/
 | `kitehut_get_evidence` | source-backed evidence + verdict |
 | `kitehut_read_knowledge` | read a generated Markdown page (path-confined to `.kitehut/knowledge`) |
 | `kitehut_check_freshness` | fresh / stale / missing, with changed files |
-| `kitehut_impact` | static change impact analysis: detected changes, mapped symbols, ranked impacts with evidence; accepts `base`, `working_tree`, `staged_only`, `untracked`, `depth`, `kinds`, `exclusions`, `max_results`, `max_ranked`, `graph`, `max_files`, `exclude` |
+| `kitehut_impact` | static change impact analysis: detected changes, mapped symbols, ranked impacts with evidence; accepts `base`, `working_tree`, `staged_only`, `untracked`, `depth`, `kinds`, `exclusions`, `max_results`, `max_ranked`, `graph`, `max_files`, `exclude`. The additive `graph` section reports uncertain relationships (`graph.unknown_impacts`) at changed files and incoming uncertain candidates that point at changed symbols/files; external records are excluded and uncertain records never appear as confirmed dependency paths |
 | `kitehut_traverse` | bounded, deterministic, read-only graph traversal from one node; accepts `start_node_id`, `direction`, `depth`, `kinds`, `exclusions`, `max_results`, `include_paths`, `include_unresolved` |
 
 Plus the legacy read-only repository tools. Mutating legacy tools are registered **only** with `--allow-agent-tools`.
@@ -35,7 +35,7 @@ adapters and add no graph semantics of their own.
 |---|---|---|
 | `direction` | `out` (default), `in`, `both` | `out` follows outgoing edges, `in` follows incoming edges, `both` follows both. Each edge is considered once per traversal, at its shallowest reachable depth. |
 | `depth` | `-1` (default), `0`, positive integer | `0` returns only the start node; a positive value bounds edge hops; `-1` is unlimited (still bounded by `max_results`). Values below `-1` are rejected. |
-| `kinds` | comma-separated edge kinds | `contains`, `defines`, `imports`, `calls`. Unknown kinds are rejected with the allowed list. An empty or whitespace-only value means all kinds. |
+| `kinds` | comma-separated edge kinds | `contains`, `defines`, `imports`, `calls`, `inherits`. Unknown kinds are rejected with the allowed list. An empty or whitespace-only value means all kinds. |
 | `exclusions` | comma-separated node IDs | Excluded nodes are never traversed into. Excluding the start node reports it as visited without expanding from it. |
 | `max_results` | integer >= 1 (default 1000) | Combined limit across `traversed_edges`, `unresolved_edges` and `ambiguous_edges`. |
 | `include_paths` | boolean (default false) | Adds `paths`: the node-ID path from the start node to each visited node. |
@@ -60,6 +60,13 @@ relationship ID, kind, resolution state, source ID, `path`, `line`,
 `resolution_method`. No target node ID is invented for an uncertain record. Every edge record keeps `edge_id`, `kind`,
 `provenance_kind`, `resolution`, `discovery_method`, `source_id`, `target_id`,
 source location fields and `depth`, matching the CLI JSON payload.
+
+Graph edges include `inherits` (class symbol -> base class symbol) only for
+resolved base declarations. Every base expression is still preserved in
+`CodeGraph.relationships` as a certainty-aware observation (`resolved`,
+`ambiguous`, `unresolved` or `external`); ambiguous/unresolved/external bases
+never become edges. Graph schema version 2 adds `INHERITS`; schema-1 artifacts
+remain readable.
 
 Errors are structured (`success: false` plus `error`): an unknown start node, an
 unknown edge kind, or an invalid `direction`/`depth`/`max_results` never returns a

@@ -30,9 +30,11 @@ from __future__ import annotations
 
 import ast
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from app.code_graph.class_index import ClassIndex, ClassRecord, MethodLookup
+from app.code_graph.parsing import ParsingOwner
 from app.code_graph.models import (
     CallSite,
     DiagnosticSeverity,
@@ -318,6 +320,7 @@ def _from_import_base_module(
 def _extract_imports_from_source(
     source_file: SourceFile,
     dynamic_sink: Optional[list[tuple]] = None,
+    owner: Optional[ParsingOwner] = None,
 ) -> tuple[list[ImportReference], list[GraphDiagnostic]]:
     """Parse ``import`` and ``from ... import`` statements from Python source.
 
@@ -338,18 +341,22 @@ def _extract_imports_from_source(
     imports: list[ImportReference] = []
     diagnostics: list[GraphDiagnostic] = []
 
-    try:
-        tree = ast.parse(raw, filename=rel_path)
-    except SyntaxError as exc:
+    owner = owner or ParsingOwner()
+    parsed = owner.parse(source_file)
+    if parsed.has_syntax_error or parsed.tree is None:
         diagnostics.append(
             GraphDiagnostic(
                 code="syntax_error",
-                message=f"Could not parse source for import extraction: {exc}",
+                message=(
+                    "Could not parse source for import extraction: "
+                    f"{parsed.error_message}"
+                ),
                 severity="error",
                 relative_path=rel_path,
             )
         )
         return imports, diagnostics
+    tree = parsed.tree
 
     lines = raw.splitlines()
 
@@ -492,6 +499,7 @@ def _resolve_imports_to_edges(
     repository_id: str,
     source_files: list[SourceFile],
     observations: Optional[list[RelationshipObservation]] = None,
+    owner: Optional[ParsingOwner] = None,
 ) -> tuple[list[GraphEdge], list[GraphDiagnostic]]:
     """Resolve ``ImportReference`` entries into ``IMPORTS`` edges.
 
@@ -523,6 +531,7 @@ def _resolve_imports_to_edges(
     diagnostics: list[GraphDiagnostic] = []
 
     index = ModuleIndex.build(source_files)
+    owner = owner or ParsingOwner()
     source_file_by_path = {sf.relative_path: sf for sf in source_files}
     binding_cache: dict[str, frozenset] = {}
 
@@ -548,10 +557,8 @@ def _resolve_imports_to_edges(
         names: set[str] = set()
         sf = source_file_by_path.get(path)
         if sf is not None:
-            try:
-                tree = ast.parse(sf.content, filename=path)
-            except SyntaxError:
-                tree = None
+            parsed = owner.parse(sf)
+            tree = None if parsed.has_syntax_error else parsed.tree
             if tree is not None:
                 for node in tree.body:
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -986,6 +993,28 @@ def _dynamic_import_observations(
     ]
 
 
+def _dotted_ast_name(node: ast.AST) -> Optional[str]:
+    """Dotted name for a pure Name/Attribute chain, or ``None``."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        prefix = _dotted_ast_name(node.value)
+        return f"{prefix}.{node.attr}" if prefix else None
+    return None
+
+
+def _is_super_call(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "super"
+    )
+
+
+def _is_zero_arg_super_call(node: ast.AST) -> bool:
+    return _is_super_call(node) and not node.args and not node.keywords
+
+
 def _call_expression_for_detection(func: ast.AST) -> str:
     """Dotted name of a call target, for the dynamic-import allowlist."""
     if isinstance(func, ast.Name):
@@ -1416,6 +1445,14 @@ class _CallCollector(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
         rel_path = self.source_file.relative_path
 
+        # ``super()`` / ``super(Cls, self)`` is the receiver of a method call
+        # (``super().method()``), not a call relationship of its own.  The
+        # enclosing attribute call records the relationship; skipping this
+        # inner node avoids a bogus unresolved 'super' call observation.
+        if _is_super_call(node):
+            self.generic_visit(node)
+            return
+
         callee_name: Optional[str] = None
         receiver: Optional[str] = None
 
@@ -1423,10 +1460,21 @@ class _CallCollector(ast.NodeVisitor):
             callee_name = node.func.id
         elif isinstance(node.func, ast.Attribute):
             attr = node.func.attr
-            if isinstance(node.func.value, ast.Name):
-                receiver = f"{node.func.value.id}.{attr}"
-            elif isinstance(node.func.value, ast.Attribute):
-                receiver = f"...{attr}"
+            func_value = node.func.value
+            if isinstance(func_value, ast.Name):
+                receiver = f"{func_value.id}.{attr}"
+            elif isinstance(func_value, ast.Attribute):
+                # Preserve the full dotted receiver chain, e.g.
+                # ``module.ClassName.method`` or ``package.models.Class``.  If
+                # the chain contains a non-name expression (a call, subscript,
+                # etc.) it cannot be resolved statically and keeps the
+                # legacy ``<expr>`` marker.
+                chain = _dotted_ast_name(func_value)
+                receiver = f"{chain}.{attr}" if chain else f"<expr>.{attr}"
+            elif _is_zero_arg_super_call(func_value):
+                receiver = f"super().{attr}"
+            elif _is_super_call(func_value):
+                receiver = f"super(...).{attr}"
             else:
                 receiver = f"<expr>.{attr}"
             callee_name = attr
@@ -1514,6 +1562,7 @@ class _CallCollector(ast.NodeVisitor):
 def _extract_calls_from_source(
     source_file: SourceFile,
     all_declarations: list[SymbolDeclaration],
+    owner: Optional[ParsingOwner] = None,
 ) -> tuple[
     list[tuple[CallSite, Optional[SymbolDeclaration], frozenset, frozenset]],
     list[GraphDiagnostic],
@@ -1533,20 +1582,23 @@ def _extract_calls_from_source(
     """
     rel_path = source_file.relative_path
 
-    try:
-        tree = ast.parse(source_file.content, filename=rel_path)
-    except SyntaxError as exc:
+    owner = owner or ParsingOwner()
+    parsed = owner.parse(source_file)
+    if parsed.has_syntax_error or parsed.tree is None:
         return [], [
             GraphDiagnostic(
                 code="syntax_error",
-                message=f"Could not parse source for call extraction: {exc}",
+                message=(
+                    "Could not parse source for call extraction: "
+                    f"{parsed.error_message}"
+                ),
                 severity="error",
                 relative_path=rel_path,
             )
         ]
 
     collector = _CallCollector(source_file, all_declarations)
-    collector.visit(tree)
+    collector.visit(parsed.tree)
     return collector.calls, collector.diagnostics
 
 
@@ -1623,6 +1675,12 @@ class _ImportBindings:
     module_aliases: Dict[str, str]
     #: local name -> (base module, original symbol name) for ``from ... import``
     symbol_aliases: Dict[str, Tuple[str, str]]
+    #: local names bound to more than one distinct import target
+    conflicting_names: frozenset = frozenset()
+    #: local name -> every distinct symbol binding for that conflicting name
+    conflicting_symbols: Dict[str, Tuple[Tuple[str, str], ...]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass(frozen=True)
@@ -1635,20 +1693,28 @@ class _CallTarget:
     ambiguous: bool = False
     detail: str = ""
     candidates: tuple[SymbolDeclaration, ...] = ()
+    reason: Optional[str] = None
 
 
 def _import_bindings(import_refs: list[ImportReference]) -> Dict[str, _ImportBindings]:
     """Map each file to the local names its imports bind.
 
     Only bindings proven by an import statement are recorded; re-exports,
-    ``import *`` and dynamic imports are deliberately not followed.
+    ``import *`` and dynamic imports are deliberately not followed.  A local
+    name bound by more than one distinct import target is recorded as a
+    conflicting binding so class-base resolution does not pick an arbitrary
+    target when statement order is unknown.
     """
     modules: Dict[str, Dict[str, str]] = {}
     symbols: Dict[str, Dict[str, Tuple[str, str]]] = {}
+    module_history: Dict[str, Dict[str, List[str]]] = {}
+    symbol_history: Dict[str, Dict[str, List[Tuple[str, str]]]] = {}
     for ir in import_refs:
         path = ir.relative_path
         modules.setdefault(path, {})
         symbols.setdefault(path, {})
+        mod_hist = module_history.setdefault(path, {})
+        sym_hist = symbol_history.setdefault(path, {})
         plain_import = (
             ir.level == 0
             and bool(ir.module)
@@ -1657,7 +1723,11 @@ def _import_bindings(import_refs: list[ImportReference]) -> Dict[str, _ImportBin
         if plain_import:
             # ``import a.b`` binds ``a``; ``import a.b as ab`` binds ``ab``.
             local = ir.alias or ir.module.split(".")[0]
-            modules[path][local] = ir.module if ir.alias else ir.module.split(".")[0]
+            value = ir.module if ir.alias else ir.module.split(".")[0]
+            modules[path][local] = value
+            seen_modules = mod_hist.setdefault(local, [])
+            if value not in seen_modules:
+                seen_modules.append(value)
             continue
         base = (
             _from_import_base_module(ir, path)
@@ -1670,9 +1740,31 @@ def _import_bindings(import_refs: list[ImportReference]) -> Dict[str, _ImportBin
             if name == "*":
                 continue
             local = ir.name_aliases.get(name) or name
-            symbols[path][local] = (base, name)
+            binding = (base, name)
+            symbols[path][local] = binding
+            seen_symbols = sym_hist.setdefault(local, [])
+            if binding not in seen_symbols:
+                seen_symbols.append(binding)
+    conflicting_names: Dict[str, Set[str]] = {}
+    conflicting_symbols: Dict[str, Dict[str, Tuple[Tuple[str, str], ...]]] = {}
+    for path in set(modules) | set(symbols):
+        mod_hist = module_history.get(path, {})
+        sym_hist = symbol_history.get(path, {})
+        for name in set(mod_hist) | set(sym_hist):
+            syms = tuple(sym_hist.get(name, ()))
+            mods = tuple(mod_hist.get(name, ()))
+            is_conflict = len(syms) > 1 or len(mods) > 1 or (bool(syms) and bool(mods))
+            if is_conflict:
+                conflicting_names.setdefault(path, set()).add(name)
+            if len(syms) > 1:
+                conflicting_symbols.setdefault(path, {})[name] = syms
     return {
-        path: _ImportBindings(modules.get(path, {}), symbols.get(path, {}))
+        path: _ImportBindings(
+            modules.get(path, {}),
+            symbols.get(path, {}),
+            frozenset(conflicting_names.get(path, ())),
+            conflicting_symbols.get(path, {}),
+        )
         for path in set(modules) | set(symbols)
     }
 
@@ -1689,32 +1781,6 @@ def _module_level_declarations(
         if decl.parent_qualified_name is None or decl.parent_qualified_name == module_name:
             found.append(decl)
     return found
-
-
-def _enclosing_class(
-    caller: SymbolDeclaration, decls_by_file: Dict[str, list[SymbolDeclaration]]
-) -> Optional[SymbolDeclaration]:
-    """The longest class declaration lexically enclosing ``caller``."""
-    best: Optional[SymbolDeclaration] = None
-    for decl in decls_by_file.get(caller.relative_path, []):
-        if decl.kind != SymbolKind.CLASS or decl is caller:
-            continue
-        if caller.qualified_name.startswith(decl.qualified_name + "."):
-            if best is None or len(decl.qualified_name) > len(best.qualified_name):
-                best = decl
-    return best
-
-
-def _methods_of_class(
-    decls_by_file: Dict[str, list[SymbolDeclaration]], class_qn: str, name: str
-) -> list[SymbolDeclaration]:
-    return [
-        decl
-        for decls in decls_by_file.values()
-        for decl in decls
-        if decl.qualified_name == f"{class_qn}.{name}"
-        and decl.kind in (SymbolKind.METHOD, SymbolKind.ASYNC_METHOD)
-    ]
 
 
 def _resolve_same_file_call(
@@ -1788,6 +1854,182 @@ def _resolve_imported_call(
     )
 
 
+def _resolve_method_records(
+    records: list[ClassRecord],
+    class_index: ClassIndex,
+    method_name: str,
+    label: str,
+    *,
+    direct_via: str,
+    inherited_via: str,
+    missing_via: str,
+    uncertain_detail: Optional[str] = None,
+    uncertain_reason: str = "incomplete_hierarchy",
+) -> _CallTarget:
+    """Resolve a method across one or more candidate class records.
+
+    Candidates are always method declaration symbols.  A class's own method
+    takes precedence; inherited methods are searched through the class index
+    with a cycle guard.  Multiple distinct candidates stay ambiguous, and an
+    incomplete hierarchy is never reported as a confident single target.
+    """
+    candidates: list[SymbolDeclaration] = []
+    seen: set[int] = set()
+    complete = True
+    any_direct = False
+    details: list[str] = []
+    for record in records:
+        lookup: MethodLookup = class_index.resolve_method(record, method_name)
+        if lookup.direct:
+            any_direct = True
+        if not lookup.complete:
+            complete = False
+            if lookup.detail:
+                details.append(lookup.detail)
+        for candidate in lookup.candidates:
+            if id(candidate) not in seen:
+                seen.add(id(candidate))
+                candidates.append(candidate)
+    if uncertain_detail is not None:
+        complete = False
+        details.append(uncertain_detail)
+
+    if len(candidates) >= 2:
+        return _CallTarget(
+            None,
+            via=direct_via,
+            ambiguous=True,
+            detail=(
+                f"{len(candidates)} candidate methods named '{method_name}' "
+                f"for '{label}'"
+            ),
+            candidates=tuple(candidates),
+        )
+    if len(candidates) == 1:
+        if complete:
+            return _CallTarget(
+                candidates[0],
+                via=direct_via if any_direct else inherited_via,
+                confidence="high" if any_direct else "medium",
+            )
+        return _CallTarget(
+            None,
+            via=direct_via,
+            detail=(
+                f"resolution of '{method_name}' for '{label}' is incomplete: "
+                + "; ".join(details)
+            ),
+            reason=(
+                uncertain_reason
+                if uncertain_detail is not None
+                else "incomplete_hierarchy"
+            ),
+        )
+    if not complete:
+        return _CallTarget(
+            None,
+            via=direct_via,
+            detail=(
+                f"resolution of '{method_name}' for '{label}' is incomplete: "
+                + "; ".join(details)
+            ),
+            reason=(
+                uncertain_reason
+                if uncertain_detail is not None
+                else "incomplete_hierarchy"
+            ),
+        )
+    return _CallTarget(None, via=missing_via)
+
+
+def _resolve_super_call(
+    call: CallSite,
+    callee: str,
+    caller: SymbolDeclaration,
+    class_index: ClassIndex,
+) -> _CallTarget:
+    """Resolve a conservative zero-argument ``super().method()`` call."""
+    receiver = call.receiver or ""
+    if receiver.startswith("super(...)"):
+        return _CallTarget(
+            None,
+            via="super_method",
+            reason="super_with_arguments",
+            detail="super() with explicit arguments is not resolved",
+        )
+    record = class_index.enclosing_class(caller)
+    if record is None:
+        return _CallTarget(
+            None,
+            via="super_method",
+            reason="unsupported_super_scope",
+            detail="super() call has no statically known enclosing class",
+        )
+    if (
+        caller.kind not in (SymbolKind.METHOD, SymbolKind.ASYNC_METHOD)
+        or not class_index.is_direct_method(caller, record)
+    ):
+        return _CallTarget(
+            None,
+            via="super_method",
+            reason="super_in_nested_function",
+            detail="super() inside a nested function is not resolved",
+        )
+    decorators = class_index.method_decorators(caller)
+    if "staticmethod" in decorators:
+        return _CallTarget(
+            None,
+            via="super_method",
+            reason="super_in_static_method",
+            detail="super() inside a staticmethod is not resolved",
+        )
+    lookup = class_index.resolve_super_method(record, callee)
+    if len(lookup.candidates) >= 2:
+        return _CallTarget(
+            None,
+            via="super_method",
+            ambiguous=True,
+            detail=(
+                f"{len(lookup.candidates)} candidate methods named '{callee}' "
+                f"in bases of '{record.qualified_name}'"
+            ),
+            candidates=lookup.candidates,
+            reason="ambiguous_call",
+        )
+    if len(lookup.candidates) == 1:
+        if lookup.complete:
+            return _CallTarget(
+                lookup.candidates[0], via="super_method", confidence="medium"
+            )
+        return _CallTarget(
+            None,
+            via="super_method",
+            reason="incomplete_hierarchy",
+            detail=(
+                f"inheritance hierarchy for '{record.qualified_name}' is "
+                f"incomplete: {lookup.detail}"
+            ),
+        )
+    if not lookup.complete:
+        return _CallTarget(
+            None,
+            via="super_method",
+            reason="incomplete_hierarchy",
+            detail=(
+                f"inheritance hierarchy for '{record.qualified_name}' is "
+                f"incomplete: {lookup.detail}"
+            ),
+        )
+    return _CallTarget(
+        None,
+        via="super_method",
+        reason="parent_method_not_found",
+        detail=(
+            f"no base class of '{record.qualified_name}' defines '{callee}'"
+        ),
+    )
+
+
 def _resolve_attribute_call(
     call: CallSite,
     callee: str,
@@ -1795,55 +2037,57 @@ def _resolve_attribute_call(
     bindings: _ImportBindings,
     module_index: ModuleIndex,
     decls_by_file: Dict[str, list[SymbolDeclaration]],
+    class_index: ClassIndex,
 ) -> _CallTarget:
-    """Resolve ``self``/``cls`` methods, module-qualified and ``Class.method`` calls."""
+    """Resolve ``self``/``cls``, ``super()``, module-qualified, class and
+    imported-class method calls using the class index and import bindings."""
     receiver = call.receiver or ""
-    parts = receiver.split(".") if receiver and not receiver.startswith("<") else []
-    if not parts:
+    if receiver.startswith("super("):
+        return _resolve_super_call(call, callee, caller, class_index)
+    if not receiver or receiver.startswith("<"):
         return _CallTarget(None, via="attribute")
 
-    if parts[0] in ("self", "cls") and len(parts) == 2:
-        cls_decl = _enclosing_class(caller, decls_by_file)
-        if cls_decl is not None:
-            methods = _methods_of_class(
-                {caller.relative_path: decls_by_file.get(caller.relative_path, [])},
-                cls_decl.qualified_name,
-                callee,
-            )
-            if len(methods) == 1:
-                return _CallTarget(methods[0], via=f"{parts[0]}_method", confidence="high")
-            if len(methods) > 1:
-                return _CallTarget(
-                    None,
-                    via=f"{parts[0]}_method",
-                    ambiguous=True,
-                    detail=(
-                        f"{len(methods)} methods named '{callee}' in "
-                        f"'{cls_decl.qualified_name}'"
-                    ),
-                    candidates=tuple(methods),
-                )
-        return _CallTarget(None, via=f"{parts[0]}_method")
-
-    if len(parts) != 2:
+    parts = receiver.split(".")
+    if len(parts) < 2:
         return _CallTarget(None, via="attribute")
+    qualifier = parts[:-1] if parts[-1] == callee else parts
 
-    # ``import pkg.mod as m`` -> ``m.func()``; ``from pkg import mod`` -> ``mod.func()``
-    # only when ``pkg.mod`` is itself a repository module.
-    dotted = bindings.module_aliases.get(parts[0])
-    if dotted is None:
-        symbol_binding = bindings.symbol_aliases.get(parts[0])
-        if symbol_binding is not None:
-            base, original = symbol_binding
-            candidate_module = f"{base}.{original}"
-            if len(module_index.candidates(candidate_module)) == 1:
-                dotted = candidate_module
+    # ``self.method()`` / ``cls.method()`` with inherited method lookup.
+    if len(qualifier) == 1 and qualifier[0] in ("self", "cls"):
+        via = f"{qualifier[0]}_method"
+        record = class_index.enclosing_class(caller)
+        if record is None:
+            return _CallTarget(None, via=via)
+        return _resolve_method_records(
+            [record],
+            class_index,
+            callee,
+            record.qualified_name,
+            direct_via=via,
+            inherited_via="inherited_method",
+            missing_via=via,
+        )
+
+    # ``import pkg.mod as m`` -> ``m.func()``; ``from pkg import mod`` ->
+    # ``mod.func()`` only when ``pkg.mod`` is itself a repository module.
+    dotted = None
+    if len(qualifier) == 1:
+        dotted = bindings.module_aliases.get(qualifier[0])
+        if dotted is None:
+            symbol_binding = bindings.symbol_aliases.get(qualifier[0])
+            if symbol_binding is not None:
+                base, original = symbol_binding
+                candidate_module = f"{base}.{original}"
+                if len(module_index.candidates(candidate_module)) == 1:
+                    dotted = candidate_module
     if dotted:
         paths = module_index.candidates(dotted)
         if len(paths) == 1:
             found = _module_level_declarations(decls_by_file, paths[0], callee)
             if len(found) == 1:
-                return _CallTarget(found[0], via="module_qualified", confidence="medium")
+                return _CallTarget(
+                    found[0], via="module_qualified", confidence="medium"
+                )
             return _CallTarget(
                 None,
                 via="module_qualified",
@@ -1865,33 +2109,185 @@ def _resolve_attribute_call(
                 candidates=tuple(cross_file),
             )
 
-    # ``Class.method(...)`` where ``Class`` is declared in the same file.
-    same_file_classes = [
-        decl
-        for decl in decls_by_file.get(caller.relative_path, [])
-        if decl.kind == SymbolKind.CLASS and decl.name == parts[0]
-    ]
-    if len(same_file_classes) == 1:
-        cls_decl = same_file_classes[0]
-        methods = _methods_of_class(
-            {caller.relative_path: decls_by_file.get(caller.relative_path, [])},
-            cls_decl.qualified_name,
-            callee,
-        )
-        if len(methods) == 1:
-            return _CallTarget(methods[0], via="class_method", confidence="medium")
-        if len(methods) > 1:
-            return _CallTarget(
-                None,
-                via="class_method",
-                ambiguous=True,
-                detail=(
-                    f"{len(methods)} methods named '{callee}' in "
-                    f"'{cls_decl.qualified_name}'"
-                ),
-                candidates=tuple(methods),
+    if len(qualifier) == 1:
+        name = qualifier[0]
+
+        # ``Class.method(...)`` where ``Class`` is declared in the same file.
+        records = class_index.module_level_classes(caller.relative_path, name)
+        if not records:
+            # A class nested inside a function has a non-module-level record;
+            # fall back to declarations scoped to this file.
+            class_decls = [
+                decl
+                for decl in decls_by_file.get(caller.relative_path, [])
+                if decl.kind == SymbolKind.CLASS and decl.name == name
+            ]
+            records = [
+                record
+                for decl in class_decls
+                if (record := class_index.record_for_decl(decl)) is not None
+            ]
+        if len(records) == 1:
+            return _resolve_method_records(
+                records,
+                class_index,
+                callee,
+                records[0].qualified_name,
+                direct_via="class_method",
+                inherited_via="inherited_class_method",
+                missing_via="attribute",
             )
+        if len(records) > 1:
+            return _resolve_method_records(
+                records,
+                class_index,
+                callee,
+                name,
+                direct_via="class_method",
+                inherited_via="inherited_class_method",
+                missing_via="attribute",
+                uncertain_detail=(
+                    f"{len(records)} classes named '{name}' in the same file"
+                ),
+                uncertain_reason="ambiguous_class",
+            )
+
+        # ``from pkg.mod import ClassName`` followed by ``ClassName.method()``.
+        symbol_binding = bindings.symbol_aliases.get(name)
+        if symbol_binding is not None:
+            base, original = symbol_binding
+            paths = module_index.candidates(base) if base else []
+            class_decls = []
+            for path in paths:
+                class_decls.extend(
+                    _module_class_declarations(
+                        decls_by_file, path, original
+                    )
+                )
+            records = [
+                record
+                for decl in class_decls
+                if (record := class_index.record_for_decl(decl)) is not None
+            ]
+            if records:
+                uncertain = None
+                if len(paths) > 1:
+                    uncertain = (
+                        f"imported module '{base}' matches {len(paths)} "
+                        "repository files"
+                    )
+                elif len(records) > 1:
+                    uncertain = (
+                        f"{len(records)} classes named '{original}' in '{base}'"
+                    )
+                return _resolve_method_records(
+                    records,
+                    class_index,
+                    callee,
+                    f"{base}.{original}",
+                    direct_via="imported_class_method",
+                    inherited_via="inherited_class_method",
+                    missing_via="attribute",
+                    uncertain_detail=uncertain,
+                    uncertain_reason="ambiguous_class" if uncertain else "incomplete_hierarchy",
+                )
+        return _CallTarget(None, via="attribute")
+
+    # ``module_alias.ClassName.method()`` (and the ``from pkg import mod``
+    # spelling of a module alias), including dotted module paths such as
+    # ``package.models.Class.method()``.
+    if len(qualifier) >= 2:
+        root = qualifier[0]
+        class_name = qualifier[-1]
+        middle = qualifier[1:-1]
+        module_dotted: Optional[str] = None
+        if module_index is not None:
+            if root in bindings.module_aliases:
+                module_dotted = bindings.module_aliases[root]
+                if middle:
+                    module_dotted = module_dotted + "." + ".".join(middle)
+            elif root in bindings.symbol_aliases:
+                base, original = bindings.symbol_aliases[root]
+                candidate = f"{base}.{original}" if base else original
+                if middle:
+                    candidate = candidate + "." + ".".join(middle)
+                if module_index.candidates(candidate):
+                    module_dotted = candidate
+        if module_dotted is not None:
+            paths = module_index.candidates(module_dotted)
+            class_decls = []
+            for path in paths:
+                class_decls.extend(
+                    _module_class_declarations(decls_by_file, path, class_name)
+                )
+            records = [
+                record
+                for decl in class_decls
+                if (record := class_index.record_for_decl(decl)) is not None
+            ]
+            if records:
+                uncertain = None
+                if len(paths) > 1:
+                    uncertain = (
+                        f"module '{module_dotted}' matches {len(paths)} "
+                        "repository files"
+                    )
+                elif len(records) > 1:
+                    uncertain = (
+                        f"module '{module_dotted}' declares {len(records)} "
+                        f"classes named '{class_name}'"
+                    )
+                return _resolve_method_records(
+                    records,
+                    class_index,
+                    callee,
+                    f"{module_dotted}.{class_name}",
+                    direct_via="module_class_method",
+                    inherited_via="inherited_class_method",
+                    missing_via="module_class_method",
+                    uncertain_detail=uncertain,
+                    uncertain_reason="ambiguous_class" if uncertain else "incomplete_hierarchy",
+                )
+            if not class_decls:
+                return _CallTarget(
+                    None,
+                    via="module_class_method",
+                    detail=(
+                        f"no class '{class_name}' is declared in module "
+                        f"'{module_dotted}'"
+                    ),
+                )
+        # Same-file nested class ``Outer.Inner.method()``.
+        if len(qualifier) == 2:
+            module_qn = _module_qualified_name(caller.relative_path)
+            nested = class_index.record_for(
+                caller.relative_path, f"{module_qn}.{root}.{class_name}"
+            )
+            if nested is not None:
+                return _resolve_method_records(
+                    [nested],
+                    class_index,
+                    callee,
+                    nested.qualified_name,
+                    direct_via="class_method",
+                    inherited_via="inherited_class_method",
+                    missing_via="attribute",
+                )
+
     return _CallTarget(None, via="attribute")
+
+
+def _module_class_declarations(
+    decls_by_file: Dict[str, list[SymbolDeclaration]],
+    path: str,
+    name: str,
+) -> list[SymbolDeclaration]:
+    """Module-level CLASS declarations named ``name`` in ``path``."""
+    return [
+        decl
+        for decl in _module_level_declarations(decls_by_file, path, name)
+        if decl.kind == SymbolKind.CLASS
+    ]
 
 
 def _resolve_calls_to_edges(
@@ -1903,6 +2299,11 @@ def _resolve_calls_to_edges(
     import_refs: Optional[list[ImportReference]] = None,
     source_files: Optional[list[SourceFile]] = None,
     observations: Optional[list[RelationshipObservation]] = None,
+    *,
+    owner: Optional[ParsingOwner] = None,
+    bindings_by_file: Optional[Dict[str, _ImportBindings]] = None,
+    module_index: Optional[ModuleIndex] = None,
+    class_index: Optional[ClassIndex] = None,
 ) -> tuple[list[GraphEdge], list[GraphDiagnostic]]:
     """Resolve extracted call sites into CALLS edges.
 
@@ -1941,8 +2342,18 @@ def _resolve_calls_to_edges(
     for decl in all_declarations:
         decls_by_file.setdefault(decl.relative_path, []).append(decl)
 
-    bindings_by_file = _import_bindings(import_refs or [])
-    module_index = ModuleIndex.build(source_files or [])
+    if bindings_by_file is None:
+        bindings_by_file = _import_bindings(import_refs or [])
+    if module_index is None:
+        module_index = ModuleIndex.build(source_files or [])
+    if class_index is None:
+        class_index = ClassIndex.build(
+            source_files or [],
+            all_declarations,
+            owner or ParsingOwner(),
+            bindings_by_file,
+            module_index,
+        )
     empty_bindings = _ImportBindings({}, {})
 
     def _diag(code: str, message: str, call: CallSite) -> GraphDiagnostic:
@@ -2057,7 +2468,13 @@ def _resolve_calls_to_edges(
             outcome = _CallTarget(None, via="attribute")
             if not receiver_shadowed:
                 outcome = _resolve_attribute_call(
-                    call, callee, caller, bindings, module_index, decls_by_file
+                    call,
+                    callee,
+                    caller,
+                    bindings,
+                    module_index,
+                    decls_by_file,
+                    class_index,
                 )
             if outcome.target is None:
                 if outcome.ambiguous:
@@ -2075,7 +2492,7 @@ def _resolve_calls_to_edges(
                         caller,
                         RelationshipResolution.AMBIGUOUS,
                         candidates=outcome.candidates,
-                        reason="ambiguous_call",
+                        reason=outcome.reason or "ambiguous_call",
                         detail=outcome.detail or None,
                         method=outcome.via,
                     )
@@ -2096,7 +2513,10 @@ def _resolve_calls_to_edges(
                         reason=(
                             "shadowed_receiver"
                             if receiver_shadowed
-                            else "attribute_call_unresolved"
+                            else (
+                                outcome.reason
+                                or "attribute_call_unresolved"
+                            )
                         ),
                         detail=outcome.detail or None,
                         method=outcome.via or "attribute",
@@ -2152,7 +2572,7 @@ def _resolve_calls_to_edges(
                         caller,
                         RelationshipResolution.AMBIGUOUS,
                         candidates=outcome.candidates,
-                        reason="ambiguous_call",
+                        reason=outcome.reason or "ambiguous_call",
                         detail=outcome.detail or None,
                         method=outcome.via,
                     )
@@ -2498,6 +2918,118 @@ def _resolve_structural_edges(
 # ---------------------------------------------------------------------------
 
 
+def _resolve_inheritance(
+    class_index: ClassIndex,
+    repository_id: str,
+    source_file_by_path: Dict[str, SourceFile],
+) -> tuple[list[GraphEdge], list[RelationshipObservation], list[GraphDiagnostic]]:
+    """Produce one observation per base expression and an edge per resolved base."""
+    edges: list[GraphEdge] = []
+    observations: list[RelationshipObservation] = []
+    diagnostics: list[GraphDiagnostic] = []
+
+    for record in class_index.records:
+        source_file = source_file_by_path.get(record.relative_path)
+        if source_file is None:
+            continue
+        source_id = _decl_symbol_id(repository_id, record.decl)
+        for resolution in class_index.base_resolutions(record):
+            base = resolution.base
+            target_id: Optional[str] = None
+            candidate_ids: list[str] = []
+            if (
+                resolution.resolution == RelationshipResolution.RESOLVED
+                and resolution.target is not None
+            ):
+                target_id = _decl_symbol_id(repository_id, resolution.target)
+            elif resolution.resolution == RelationshipResolution.AMBIGUOUS:
+                candidate_ids = sorted(
+                    {
+                        _decl_symbol_id(repository_id, candidate)
+                        for candidate in resolution.candidates
+                    }
+                )
+            try:
+                observations.append(
+                    RelationshipObservation(
+                        repository_id=repository_id,
+                        kind="inherits",
+                        resolution=resolution.resolution,
+                        source_id=source_id,
+                        relative_path=record.relative_path,
+                        target_expression=base.expression,
+                        target_id=target_id,
+                        candidate_ids=candidate_ids,
+                        start_line=base.start_line,
+                        end_line=base.end_line,
+                        start_column=base.start_column,
+                        end_column=base.end_column,
+                        source_hash=source_file.content_hash,
+                        reason=resolution.reason,
+                        detail=resolution.detail or None,
+                        resolution_method=resolution.method,
+                    )
+                )
+            except Exception as exc:
+                diagnostics.append(
+                    GraphDiagnostic(
+                        code="relationship_creation_error",
+                        message=(
+                            f"INHERITS observation creation error for "
+                            f"'{record.qualified_name}' base '{base.expression}': "
+                            f"{exc}"
+                        ),
+                        severity="warning",
+                        relative_path=record.relative_path,
+                        line=base.start_line,
+                    )
+                )
+            if target_id is None or target_id == source_id:
+                continue
+            try:
+                edges.append(
+                    GraphEdge(
+                        id=None,
+                        repository_id=repository_id,
+                        source_id=source_id,
+                        target_id=target_id,
+                        kind="inherits",
+                        provenance_kind="inheritance",
+                        source_file=record.relative_path,
+                        start_line=base.start_line,
+                        end_line=base.end_line,
+                        start_column=base.start_column,
+                        end_column=base.end_column,
+                        source_hash=source_file.content_hash,
+                        confidence=(
+                            "high"
+                            if resolution.method in ("same_file", "same_file_nested")
+                            else "medium"
+                        ),
+                        resolution="resolved",
+                        metadata={
+                            "base": base.expression,
+                            "via": resolution.method,
+                        },
+                    )
+                )
+            except Exception as exc:
+                diagnostics.append(
+                    GraphDiagnostic(
+                        code="edge_creation_error",
+                        message=(
+                            f"INHERITS edge creation error for "
+                            f"'{record.qualified_name}' base '{base.expression}': "
+                            f"{exc}"
+                        ),
+                        severity="error",
+                        relative_path=record.relative_path,
+                        line=base.start_line,
+                    )
+                )
+    return edges, observations, diagnostics
+
+
 class RelationshipExtractor:
     """Deterministic relationship extractor for discovered Python sources."""
 
@@ -2506,11 +3038,17 @@ class RelationshipExtractor:
         source_files: list[SourceFile],
         declarations: list[SymbolDeclaration],
         repository_id: str,
+        owner: Optional[ParsingOwner] = None,
     ) -> RelationshipExtractionResult:
-        """Extract CONTAINS, DEFINES, IMPORTS and CALLS edges."""
+        """Extract CONTAINS, DEFINES, IMPORTS and CALLS edges.
+
+        ``owner`` is the build-scoped parsing cache; when given, this extractor
+        reuses parsed trees instead of parsing the files again.
+        """
         repository_id = str(repository_id).strip()
         if not repository_id:
             raise ValueError("repository_id must not be empty.")
+        owner = owner or ParsingOwner()
 
         ordered_files = sorted(source_files, key=lambda sf: sf.relative_path)
         ordered_declarations = sorted(
@@ -2576,7 +3114,7 @@ class RelationshipExtractor:
                 continue
             dynamic_sites: list[tuple] = []
             refs, import_diags = _extract_imports_from_source(
-                sf, dynamic_sink=dynamic_sites
+                sf, dynamic_sink=dynamic_sites, owner=owner
             )
             import_refs.extend(refs)
             diagnostics.extend(import_diags)
@@ -2593,6 +3131,7 @@ class RelationshipExtractor:
             repository_id,
             ordered_files,
             observations=relationships,
+            owner=owner,
         )
         edges.extend(import_edges)
         unresolved_imports.extend(import_diags)
@@ -2607,6 +3146,28 @@ class RelationshipExtractor:
                     _dynamic_import_observations(sf, raw_calls, repository_id)
                 )
 
+        # 3b. Class index and INHERITS.
+        bindings_by_file = _import_bindings(import_refs)
+        module_index = ModuleIndex.build(ordered_files)
+        class_index = ClassIndex.build(
+            ordered_files,
+            ordered_declarations,
+            owner,
+            bindings_by_file,
+            module_index,
+        )
+        source_file_by_path = {
+            sf.relative_path: sf for sf in ordered_files
+        }
+        inheritance_edges, inheritance_observations, inheritance_diags = (
+            _resolve_inheritance(
+                class_index, repository_id, source_file_by_path
+            )
+        )
+        edges.extend(inheritance_edges)
+        relationships.extend(inheritance_observations)
+        diagnostics.extend(inheritance_diags)
+
         # 4. CALLS.
         calls_with_caller: list[
             tuple[CallSite, Optional[SymbolDeclaration], frozenset, frozenset]
@@ -2619,7 +3180,9 @@ class RelationshipExtractor:
                 for decl in ordered_declarations
                 if decl.relative_path == sf.relative_path
             ]
-            calls, call_diags = _extract_calls_from_source(sf, file_declarations)
+            calls, call_diags = _extract_calls_from_source(
+                sf, file_declarations, owner=owner
+            )
             calls_with_caller.extend(calls)
             diagnostics.extend(call_diags)
 
@@ -2630,6 +3193,10 @@ class RelationshipExtractor:
             import_refs=import_refs,
             source_files=ordered_files,
             observations=relationships,
+            owner=owner,
+            bindings_by_file=bindings_by_file,
+            module_index=module_index,
+            class_index=class_index,
         )
         edges.extend(calls_edges)
         unresolved_calls.extend(call_diags)
