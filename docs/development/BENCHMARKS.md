@@ -4,7 +4,7 @@
 context retrieval and evidence collection (median of repeated runs; "first" is the cold call).
 
 ## Results (single machine, cloud container; indicative only)
-**examples/demo_project** — 6 files, 17 symbols, 47 edges
+**examples/demo_project** — 6 files, 17 symbols, 56 edges
 | Measure | Time |
 |---|---|
 | scan | 1.4 ms |
@@ -22,6 +22,11 @@ context retrieval and evidence collection (median of repeated runs; "first" is t
 | all Python source | ≈ 395k tokens (chars/4 estimate) |
 
 Context retrieval filled the 4,000-token budget on the large repository.
+
+**Note (v0.2.0):** the demo edge count was updated from 47 to 56 for graph schema 2
+(`INHERITS` and relationship-certainty changes). The timing rows and the `backend/app` counts in
+this table were measured on the v0.1.0 tree and have not been re-measured after the v0.2.0
+graph-intelligence changes. Re-run `scripts/benchmark.py` to refresh them.
 
 ## Not claimed
 **Token savings: PENDING.** Comparing "context via KiteHut" with "agent reads files itself" needs a controlled agent

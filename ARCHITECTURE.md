@@ -26,12 +26,12 @@ source to verify claims.
 | Layer | Modules | Notes |
 |---|---|---|
 | Repository Scanner | `code_graph/discovery.py` | Python files only; `.gitignore` subset; built-in excludes (venvs, caches, build, `.git`, `.kitehut`); directory symlinks never followed; escaping file symlinks skipped; `max_files` cap |
-| Engine A — Code Graph | `code_graph/` (`models`, `python_extractor`, `relationships`, `builder`, `validation`, `serialization`, `queries`, `graph_runtime`, `integration`, `evidence`) | Pre-existing; extended with cross-file call resolution and impact/cycle queries (see CHANGELOG). Deterministic JSON; only unique, source-backed relationships become edges |
+| Engine A — Code Graph | `code_graph/` (`models`, `python_extractor`, `relationships`, `builder`, `validation`, `serialization`, `queries`, `traversal`, `class_index`, `graph_runtime`, `integration`, `evidence`) | Deterministic JSON (schema 2 adds `INHERITS`); only unique, source-backed relationships become edges, while uncertain relationships are stored as certainty-aware observations. Includes conservative cross-file call, inherited-method and `super()` resolution, bounded traversal, and impact/cycle queries (see CHANGELOG) |
 | Engine B — Smart Context | `knowledge/context.py` (new), reusing `code_graph/integration.discover_graph_candidates` | Lexical + graph ranking, overlap de-duplication, token budget, freshness check per file |
 | Engine C — Evidence | `knowledge/evidence.py` (new adapter) over `code_graph/evidence.py` and `verification/` | Spans re-read from disk, hashed, compared to graph snapshot; verifier verdicts reused |
 | Knowledge output | `knowledge/` (`generator`, `markdown`, `visualize`, `metadata`, `store`, `safe_io`, `index`, `redact`) | Writes `.kitehut/` |
 | Interfaces | `cli/` (Click), `mcp/` (FastMCP) | CLI is the primary UI; MCP is optional |
-| Optional / legacy adapters | `agent/`, `agents/`, `intelligence/`, `engines/`, `rag/`, `retrieval/`, `context/`, `graph/`, `api/`, `services/`, `db/`, `llm/`, frontend | Former RepoLens. Kept, not required for core workflow |
+| Optional / legacy adapters | `agent/`, `agents/`, `intelligence/`, `engines/`, `rag/`, `retrieval/`, `context/`, `graph/`, `api/`, `services/`, `db/`, `llm/`, frontend | Kept as experimental optional components; not required for the core workflow |
 
 ## Data flow for `kitehut analyze PATH`
 
@@ -73,4 +73,4 @@ Graph queries memoize their adjacency index per graph object, and loaded graphs 
 
 - [docs/architecture/KNOWLEDGE_OUTPUT.md](docs/architecture/KNOWLEDGE_OUTPUT.md) — output format
 - [docs/architecture/CONTEXT_AUDIT.md](docs/architecture/CONTEXT_AUDIT.md) — overlap audit of context/RAG/retrieval modules
-- Historical: [docs/architecture/](docs/architecture/) transition plans; `archive/repolens-v2/pre-kitehut-docs/ARCHITECTURE.md`
+- Historical planning docs (labeled at the top): [KITEHUT_ARCHITECTURE_TRANSITION_PLAN.md](docs/architecture/KITEHUT_ARCHITECTURE_TRANSITION_PLAN.md), [PHASE11_IMPLEMENTATION_PLAN.md](docs/architecture/PHASE11_IMPLEMENTATION_PLAN.md)

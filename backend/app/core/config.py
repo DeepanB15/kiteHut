@@ -146,6 +146,35 @@ class Settings:
         return roots
 
     # ------------------------------------------------------------
+    # Agent Task API Authorization (fail-closed)
+    # ------------------------------------------------------------
+    # The agent API can read/modify repository files and run approved tools.
+    # It fails closed: a token is required unless local loopback-only mode is
+    # explicitly enabled, and repositories must be on an explicit allowlist.
+    AGENT_API_TOKEN: str = os.getenv("AGENT_API_TOKEN", "")
+    AGENT_ALLOWED_REPOSITORIES: str = os.getenv(
+        "AGENT_ALLOWED_REPOSITORIES", ""
+    )
+    AGENT_API_ALLOW_LOCAL: bool = os.getenv("AGENT_API_ALLOW_LOCAL", "false").lower() in (
+        "true",
+        "1",
+        "yes",
+    )
+
+    @property
+    def agent_api_token(self) -> str | None:
+        return self.AGENT_API_TOKEN or None
+
+    @property
+    def allowed_agent_roots(self) -> list[Path]:
+        roots: list[Path] = []
+        for raw in self.AGENT_ALLOWED_REPOSITORIES.split(","):
+            value = raw.strip()
+            if value:
+                roots.append(Path(value).expanduser().resolve())
+        return roots
+
+    # ------------------------------------------------------------
     # GitHub Integration (Phase 9)
     # ------------------------------------------------------------
     # Personal Access Token (optional — public repos work without it).

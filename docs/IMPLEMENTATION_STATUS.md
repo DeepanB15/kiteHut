@@ -1,10 +1,18 @@
-# Implementation status
+# Implementation status (historical v0.1.0 snapshot)
+
+> **Historical document.** This page records the v0.1.0 implementation session. It is kept
+> for traceability and is not the current status. Current status:
+> [FEATURES.md](FEATURES.md), [../FEATURE_STATUS.md](../FEATURE_STATUS.md), and
+> [../CHANGELOG.md](../CHANGELOG.md). Later v0.2.0 development added relationship certainty,
+> inheritance analysis, standardized traversal (`kitehut traverse`), and static impact analysis
+> (`kitehut impact`).
 
 Snapshot for **v0.1.0**. It describes this repository's working tree; no external baseline
 commit is assumed (the checkout's history contains a single initial commit, so the older
 `85e47c4` reference inherited from the RepoLens-era notes could not be verified).
 Feature-level detail: [FEATURES.md](FEATURES.md).
-The pre-KiteHut status document is preserved at `archive/repolens-v2/pre-kitehut-docs/IMPLEMENTATION_STATUS.md`.
+The pre-KiteHut status document was removed from the active tree in the M0 cleanup; Git history
+keeps it.
 
 ## Done
 - P0 baseline established: 919 passed / 19 failed on a clean install of the repository as supplied.

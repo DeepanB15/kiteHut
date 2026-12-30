@@ -35,6 +35,8 @@ class GraphIndex:
     calls_in: Dict[str, List[Tuple[SymbolNode, GraphEdge]]] = field(default_factory=lambda: defaultdict(list))
     imports_out: Dict[str, List[FileNode]] = field(default_factory=lambda: defaultdict(list))
     imports_in: Dict[str, List[FileNode]] = field(default_factory=lambda: defaultdict(list))
+    inherits_out: Dict[str, List[Tuple[SymbolNode, GraphEdge]]] = field(default_factory=lambda: defaultdict(list))
+    inherits_in: Dict[str, List[Tuple[SymbolNode, GraphEdge]]] = field(default_factory=lambda: defaultdict(list))
 
     @classmethod
     def from_graph(cls, graph: CodeGraph) -> "GraphIndex":
@@ -50,6 +52,7 @@ class GraphIndex:
                 idx.children[sym.parent_id].append(sym)
         seen_import: Set[Tuple[str, str]] = set()
         seen_call: Set[Tuple[str, str]] = set()
+        seen_inherit: Set[Tuple[str, str]] = set()
         for edge in graph.edges:
             if edge.resolution != ResolutionKind.RESOLVED:
                 continue
@@ -61,6 +64,14 @@ class GraphIndex:
                     seen_call.add(key)
                     idx.calls_out[src.id].append((dst, edge))
                     idx.calls_in[dst.id].append((src, edge))
+            elif edge.kind == EdgeKind.INHERITS:
+                src = idx.symbols_by_id.get(edge.source_id)
+                dst = idx.symbols_by_id.get(edge.target_id)
+                key = (edge.source_id, edge.target_id)
+                if src and dst and key not in seen_inherit:
+                    seen_inherit.add(key)
+                    idx.inherits_out[src.id].append((dst, edge))
+                    idx.inherits_in[dst.id].append((src, edge))
             elif edge.kind == EdgeKind.IMPORTS:
                 src_f = idx.files_by_id.get(edge.source_id)
                 dst_f = idx.files_by_id.get(edge.target_id)
@@ -72,7 +83,7 @@ class GraphIndex:
         for table in (idx.symbols_by_file, idx.children):
             for items in table.values():
                 items.sort(key=lambda s: (s.start_line, s.qualified_name, s.id))
-        for table in (idx.calls_out, idx.calls_in):
+        for table in (idx.calls_out, idx.calls_in, idx.inherits_out, idx.inherits_in):
             for items in table.values():
                 items.sort(key=lambda pair: (pair[0].relative_path, pair[0].start_line, pair[0].qualified_name))
         for table in (idx.imports_out, idx.imports_in):

@@ -136,10 +136,23 @@ class AgentCore:
         context_mgr = AgentContextManager(repository_path=state.repository_path)
         planner = TaskPlanner(llm_provider=self.llm)
 
-        if decision == DecisionType.ALLOW_FOR_TASK and tool_name:
-            perm_mgr.grant_task(task_id, tool_name)
-        elif decision == DecisionType.ALLOW_FOR_REPO and tool_name:
-            perm_mgr.grant_repo(state.repository_path, tool_name)
+        pending_tool = tool_name
+        if pending_tool is None and state.plan and 0 <= state.current_step_index < len(state.plan.steps):
+            pending_tool = state.plan.steps[state.current_step_index].tool_name
+
+        if decision in (DecisionType.ALLOW_ONCE, DecisionType.ALLOW_FOR_TASK, DecisionType.ALLOW_FOR_REPO):
+            if not pending_tool:
+                raise ValueError(
+                    "An approval grant requires a tool_name or a pending plan step with a tool."
+                )
+            if self.tools.get(pending_tool) is None:
+                raise ValueError(f"Unknown tool for approval: '{pending_tool}'.")
+            perm_mgr.grant_permission(
+                pending_tool,
+                decision,
+                task_id=task_id,
+                repository_path=state.repository_path,
+            )
 
         loop = AgentLoop(
             tools=self.tools,

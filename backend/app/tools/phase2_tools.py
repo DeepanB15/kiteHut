@@ -21,7 +21,7 @@ from app.context.repository.tech_detector import TechDetector
 from app.context.code.symbol_index import SymbolIndex
 from app.context.code.ast_analyzer import ASTCodeAnalyzer, SymbolType
 from app.tools.base import BaseTool
-from app.tools.sandbox import PathValidator
+from app.tools.sandbox import PathValidator, SecurityViolationError
 
 
 class ListFilesTool(BaseTool):
@@ -62,19 +62,40 @@ class ListFilesTool(BaseTool):
         base_dir = PathValidator.resolve_safe_path(path, repository_path)
         if not base_dir.exists():
             raise FileNotFoundError(f"Directory not found: {path}")
+        repo_root = Path(repository_path).resolve()
         entries = []
         if pattern:
+            normalized_pattern = pattern.replace("\\", "/")
+            if (
+                normalized_pattern.startswith("/")
+                or any(part == ".." for part in normalized_pattern.split("/"))
+            ):
+                raise SecurityViolationError(
+                    f"Invalid glob pattern: '{pattern}' (must stay inside the repository)."
+                )
             for p in base_dir.rglob(pattern):
+                if p.is_symlink():
+                    continue
                 try:
-                    rel = p.relative_to(Path(repository_path).resolve())
-                    entries.append(str(rel).replace("\\", "/"))
+                    resolved = PathValidator.assert_safe_existing_file(p, repository_path)
+                except SecurityViolationError:
+                    continue
+                try:
+                    rel = resolved.relative_to(repo_root)
+                    entries.append(rel.as_posix())
                 except ValueError:
                     continue
         else:
             try:
                 for item in sorted(base_dir.iterdir()):
-                    rel = item.relative_to(Path(repository_path).resolve())
-                    entries.append(("/" if item.is_dir() else "  ") + str(rel).replace("\\", "/"))
+                    if item.is_symlink():
+                        continue
+                    try:
+                        resolved = PathValidator.assert_safe_existing_file(item, repository_path)
+                    except SecurityViolationError:
+                        continue
+                    rel = resolved.relative_to(repo_root)
+                    entries.append(("/" if resolved.is_dir() else "  ") + rel.as_posix())
             except Exception as e:
                 raise RuntimeError(f"Failed to list directory: {e}")
         entries.sort()

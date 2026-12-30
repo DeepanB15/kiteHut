@@ -32,6 +32,16 @@ from app.cli.commands.review_cmd import review_command
 from app.cli.commands.start_cmd import start_command
 from app.cli.commands.status_cmd import status_command
 from app.cli.commands.traverse_cmd import traverse_command
+from app.cli.commands.validate_cmd import validate_command
+from app.cli.commands.query_cmds import (
+    search_command,
+    callers_command,
+    callees_command,
+    dependencies_command,
+    inheritance_command,
+    certainty_command,
+)
+from app.cli.commands.export_cmd import export_command
 
 from app.cli.commands.github_cmd import github_group
 
@@ -78,6 +88,35 @@ cli.add_command(github_group)
 cli.add_command(models_command)
 cli.add_command(doctor_command)
 cli.add_command(traverse_command)
+cli.add_command(validate_command)
+cli.add_command(search_command)
+cli.add_command(callers_command)
+cli.add_command(callees_command)
+cli.add_command(dependencies_command)
+cli.add_command(inheritance_command)
+cli.add_command(certainty_command)
+cli.add_command(export_command)
+
+# Aliases for common alternative names
+for _alias, _src in (
+    ("find", search_command),
+    ("lookup", search_command),
+    ("symbols", search_command),
+    ("deps", dependencies_command),
+    ("imports", dependencies_command),
+    ("inherits", inheritance_command),
+    ("check", validate_command),
+    ("verify", validate_command),
+    ("dump", export_command),
+    ("query", search_command),
+):
+    _alias_cmd = click.Command(
+        name=_alias,
+        callback=_src.callback,
+        params=_src.params,
+        help=_src.help,
+    )
+    cli.add_command(_alias_cmd)
 
 
 def main():

@@ -3,6 +3,7 @@ Unit and integration tests for Agent Core & Continuous Guardian API/WebSocket la
 """
 
 import json
+import tempfile
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
@@ -12,15 +13,20 @@ from app.agent.state.agent_state import TaskStatus
 from app.core.config import settings
 from app.main import app
 
-client = TestClient(app)
+AGENT_TOKEN = "test-agent-token"
+AUTH_HEADERS = {"Authorization": f"Bearer {AGENT_TOKEN}"}
+client = TestClient(app, headers=AUTH_HEADERS)
 
 
 @pytest.fixture(autouse=True)
-def disable_llm():
+def disable_llm(monkeypatch):
     """Ensure tests run deterministic heuristic planning and execution without waiting for external LLMs."""
     core = get_agent_core()
     old_llm = core.llm
     core.llm = None
+    monkeypatch.setattr(settings, "AGENT_API_TOKEN", AGENT_TOKEN)
+    monkeypatch.setattr(settings, "AGENT_ALLOWED_REPOSITORIES", str(Path(tempfile.gettempdir()).resolve()))
+    monkeypatch.setattr(settings, "AGENT_API_ALLOW_LOCAL", False)
     yield
     core.llm = old_llm
 
@@ -53,7 +59,8 @@ class TestAgentTaskEndpoints:
                 "user_goal": "Fix something",
             },
         )
-        assert response.status_code == 400
+        # Paths outside the server-authorized roots are rejected before existence is checked.
+        assert response.status_code == 403
 
     def test_list_tasks(self, temp_git_repo):
         repo_path = str(temp_git_repo)
@@ -199,7 +206,7 @@ class TestAgentWebSocket:
         )
         task_id = create_res.json()["task_id"]
 
-        with client.websocket_connect(f"/api/v1/agent/ws/{task_id}") as ws:
+        with client.websocket_connect(f"/api/v1/agent/ws/{task_id}", headers=AUTH_HEADERS) as ws:
             # 1. Connected event received
             initial = ws.receive_json()
             assert initial["event"] == "connected"

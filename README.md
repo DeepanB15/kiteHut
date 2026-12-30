@@ -15,8 +15,9 @@ Analyze Repository → Build Code Graph → Generate Repository Knowledge
 
 Everything runs on your machine. Core analysis needs no network, no API key, and no LLM.
 
-> **Status: v0.1.0.** Python repositories only. See [Limitations](#limitations) and
-> [docs/FEATURES.md](docs/FEATURES.md) for what is and is not implemented.
+> **Status: v0.2.0 (proposed release, not yet tagged).** Python repositories only.
+> See [Limitations](#limitations) and [docs/FEATURES.md](docs/FEATURES.md) for what is and
+> is not implemented.
 
 ---
 
@@ -37,7 +38,7 @@ KiteHut is **not** an autonomous coding agent, an IDE, a generic RAG chatbot, or
 ```
 Repository Scanner      (.gitignore-aware, symlink-safe, excludes venvs/caches/.kitehut)
         ↓
-Code Graph Engine       (files, classes, functions, methods, imports, calls; deterministic JSON)
+Code Graph Engine       (files, classes, functions, methods, imports, calls, inheritance)
         ↓
 Smart Context Engine    (graph-guided ranking, de-duplication, token-budgeted assembly)
         ↓
@@ -55,7 +56,11 @@ One Python package, three integrated engines — not microservices. Details:
 
 | Area | Status |
 |---|---|
-| Code graph for Python (files, symbols, resolved imports/calls), deterministic JSON | IMPLEMENTED |
+| Code graph for Python (files, symbols, resolved imports/calls/inheritance), deterministic JSON | IMPLEMENTED |
+| Relationship certainty (`resolved`, `unresolved`, `ambiguous`, `external`, `dynamic`) | IMPLEMENTED |
+| Inheritance analysis and conservative inherited-method / zero-argument `super()` resolution | IMPLEMENTED (conservative; see [docs/FEATURES.md](docs/FEATURES.md)) |
+| Bounded graph traversal (`kitehut traverse`, `kitehut_traverse`) | IMPLEMENTED |
+| Static impact analysis (`kitehut impact`, `kitehut_impact`) | IMPLEMENTED |
 | `.kitehut/` output: graph, Markdown knowledge, standalone HTML graph, metadata | IMPLEMENTED |
 | Freshness / stale detection and `refresh` | IMPLEMENTED |
 | Smart context retrieval (graph-guided, de-duplicated, token-budgeted, freshness-checked) | IMPLEMENTED (lexical + graph; no embeddings) |
@@ -63,9 +68,9 @@ One Python package, three integrated engines — not microservices. Details:
 | MCP server with read-only `kitehut_*` tools | IMPLEMENTED |
 | Claude Code integration | PARTIALLY IMPLEMENTED (registers and connects; see [docs](docs/integrations/CLAUDE_CODE.md)) |
 | Codex integration | PARTIALLY IMPLEMENTED (config persisted; end-to-end not verified) |
-| Cross-file call resolution (imported functions, aliases, `self`/`cls` methods) | IMPLEMENTED (conservative; ambiguous calls stay unresolved) |
+| Cross-file call resolution (imported functions, aliases, `self`/`cls` methods, `super()`) | IMPLEMENTED (conservative; ambiguous calls stay unresolved) |
 | Languages other than Python | NOT IMPLEMENTED |
-| Legacy agent/guardian/dashboard (from RepoLens) | EXPERIMENTAL, kept for compatibility |
+| Legacy agent/guardian/dashboard features | EXPERIMENTAL, kept for compatibility |
 
 Full matrix: [docs/FEATURES.md](docs/FEATURES.md).
 
@@ -74,8 +79,8 @@ Full matrix: [docs/FEATURES.md](docs/FEATURES.md).
 Requires Python 3.11+. The Python package lives in `backend/`; install from there.
 
 ```bash
-git clone https://github.com/DeepanB15/kiteHut-v1.git
-cd kiteHut-v1/backend
+git clone https://github.com/DeepanB15/kiteHut.git
+cd kiteHut/backend
 ```
 
 **Linux / macOS**
@@ -96,6 +101,11 @@ pip install -e ".[dev]"
 kitehut --version
 ```
 
+All dependencies declared in `backend/pyproject.toml` and `backend/requirements.txt` are
+installed by default. That list still includes heavy dependencies used by the optional legacy
+API/agent features. A separate lightweight core install is **not implemented**. The top-level
+import package is named `app`, so use a dedicated virtualenv.
+
 More options (including a non-editable install): [docs/installation/INSTALLATION.md](docs/installation/INSTALLATION.md).
 
 ## Quick start
@@ -112,6 +122,12 @@ Then open `my-project/.kitehut/knowledge/INDEX.md` and
 ```bash
 kitehut context ./my-project "how is the order total calculated"
 kitehut evidence ./my-project "calculate_total exists" --file shop/pricing.py --verify
+
+# inspect relationships in the graph:
+kitehut traverse ./my-project <node-id> --direction both --depth 2 --json
+
+# static impact of local changes (inside a Git working tree):
+kitehut impact ./my-project --json
 
 # after editing code:
 kitehut status ./my-project         # reports STALE with the changed files
@@ -133,16 +149,38 @@ A complete, reproducible walkthrough on a bundled sample project: `scripts/demo.
 | `kitehut status PATH [-k] [--json] [--strict]` | `.kitehut/` freshness (then legacy repo health unless `-k`) |
 | `kitehut context PATH "question" [--budget N] [--format json]` | Ranked, token-budgeted source context |
 | `kitehut evidence PATH "statement" [--file F] [--line N] [--pattern P] [--verify]` | Source-backed evidence |
+| `kitehut traverse PATH [NODE_ID] [--direction D] [--depth N] [--kinds K] [--max-results N] [--json]` | Bounded, deterministic graph traversal |
+| `kitehut impact PATH [--base REV] [--staged-only] [--depth N] [--json]` | Static change-impact analysis |
 | `kitehut mcp PATH [--allow-agent-tools]` | MCP server over stdio |
 
 `PATH` defaults to `.` for the generating commands. Generation options: `--exclude DIR`
 (repeatable), `--max-files N`, `--strict`. **Exit codes:** `0` success · `1` error (bad path,
 build or safety failure; message printed, no traceback) · `2` usage error · `3` `--strict` and
-the result was partial/stale.
+the result was partial/stale (or `impact` completed with warnings/truncation).
 
-The legacy RepoLens commands (`init`, `ask`, `review`, `fix`, `findings`, `git`, `github`,
-`report`, `doctor`, `models`, `start`) are unchanged. `status PATH` and `status --path PATH`
-both work.
+The legacy commands (`init`, `ask`, `review`, `fix`, `findings`, `git`, `github`, `report`,
+`doctor`, `models`, `start`) are kept and experimental. `status PATH` and `status --path PATH`
+both work. The deprecated `repolens` alias is kept for compatibility.
+
+## Relationship certainty and inheritance
+
+Every import, call and inheritance observation is stored with a certainty state. Only a
+uniquely identified internal target becomes a graph edge; uncertain observations keep their
+source span, original expression and reason code.
+
+| State | Meaning |
+|---|---|
+| `resolved` | One internal target was identified; an edge is created. |
+| `ambiguous` | Two or more candidate targets exist; no edge is created. |
+| `unresolved` | A relationship was detected, but no target could be identified. |
+| `external` | The target is outside the repository (standard library or third-party). |
+| `dynamic` | A dynamic import that static analysis cannot resolve. |
+
+Inheritance analysis records every base expression and creates `INHERITS` edges only for
+uniquely resolved internal classes. It is **not** full C3 MRO or runtime typing. Incomplete,
+ambiguous, external or circular hierarchies prevent confident inherited-method or `super()`
+resolution. `super()` resolution supports zero-argument `super()` in ordinary instance
+methods and classmethods only.
 
 ## `.kitehut/` output structure
 
@@ -180,11 +218,12 @@ codex  mcp add kitehut -- kitehut mcp /path/to/project     # OpenAI Codex
 The server is **read-only by default**: `kitehut_overview`, `kitehut_search_symbols`,
 `kitehut_find_callers`, `kitehut_find_callees`, `kitehut_find_dependencies`,
 `kitehut_get_context`, `kitehut_get_evidence`, `kitehut_read_knowledge`,
-`kitehut_check_freshness`, `kitehut_impact`, plus read-only repository tools. Tools that write files, run
-commands or change git state exist only behind `--allow-agent-tools`.
+`kitehut_check_freshness`, `kitehut_impact`, `kitehut_traverse`, plus read-only repository
+tools. Tools that write files, run commands or change git state exist only behind
+`--allow-agent-tools`.
 
 What was actually verified (and what was not) is spelled out in
-[docs/integrations/](docs/integrations/CLAUDE_CODE.md).
+[docs/integrations/](docs/integrations/CLAUDE_CODE.md) and [docs/integrations/MCP.md](docs/integrations/MCP.md).
 
 ## Testing
 
@@ -195,7 +234,9 @@ pytest -q
 ```
 
 Tests use temporary repositories and never touch your real repository or databases. Results of
-the release verification run are in [TEST_REPORT.md](TEST_REPORT.md).
+the v0.1.0 release verification run are in [TEST_REPORT.md](TEST_REPORT.md) (historical). Later
+v0.2.0 development test results are recorded in CI and local test logs, not in that v0.1.0
+report.
 
 ## Performance
 
@@ -207,10 +248,17 @@ that comparison is PENDING (framework and rationale in
 ## Limitations
 
 - **Python only.** Other languages are not analyzed.
-- **Conservative resolution.** Calls are resolved only when the target is unique: same-file,
-  imported (including aliases), module-qualified (`mod.func`) and `self`/`cls` method calls.
-  Ambiguous or dynamic calls are counted as unresolved, never guessed.
+- **Conservative resolution.** Calls, imports and inherited methods are resolved only when
+  the target is unique: same-file, imported (including aliases and relative imports),
+  module-qualified (`mod.func`), `self`/`cls` methods and zero-argument `super()` in eligible
+  methods. Function-local imports, re-exports, `import *`, arbitrary attribute calls, dynamic
+  dispatch, metaclasses and descriptors are not resolved. Uncertain relationships are recorded,
+  never guessed.
+- **Inheritance is not full MRO.** See [docs/FEATURES.md](docs/FEATURES.md) and
+  [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) for the exact boundaries.
 - **Static analysis.** Dynamic imports, reflection and monkey-patching are not modeled.
+- **Impact analysis** propagates over resolved `IMPORTS` and `CALLS` edges; uncertain
+  relationships are reported separately and never become confirmed dependency paths.
 - Context retrieval is lexical + graph ranking; no embeddings. Token counts are `chars/4` estimates.
 - Hard-coded secrets in `.py` files can appear in source snippets; KiteHut applies best-effort redaction to what it *serves*, which is a heuristic, not a scanner.
 
@@ -221,14 +269,16 @@ Complete list: [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 Planned, **not** implemented: more languages (TypeScript first);
 incremental graph updates; embedding-assisted retrieval via the existing retrieval stack; a
 token-savings benchmark with a real tokenizer; verified Codex end-to-end test; consolidating the
-legacy context/retrieval modules ([audit](docs/architecture/CONTEXT_AUDIT.md)).
+legacy context/retrieval modules ([audit](docs/architecture/CONTEXT_AUDIT.md)); a frontend
+graph explorer wired to `.kitehut/`.
 
-## Legacy RepoLens features
+## Optional legacy features
 
-This codebase began as *RepoLens*, a local AI engineering agent with a FastAPI service and React
-dashboard. That code is preserved and still wired in as **optional, experimental adapters**
-(see [docs/FEATURES.md](docs/FEATURES.md)). The previous README and PRDs are kept in
-`archive/repolens-v2/pre-kitehut-docs/`.
+The package still contains older optional agent, verification, API and React dashboard
+components. They are kept for compatibility, are marked **EXPERIMENTAL**, and are not needed
+for the core `.kitehut/` workflow (see [docs/FEATURES.md](docs/FEATURES.md)). Legacy RepoLens-era
+archives and pre-KiteHut project copies were removed from the active tree in the M0 cleanup;
+they remain in Git history.
 
 ## Contributing
 

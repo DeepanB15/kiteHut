@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 from app.agent.permissions.policies import PermissionType, RiskLevel
 from app.services.scanner_service import should_ignore
 from app.tools.base import BaseTool
-from app.tools.sandbox import PathValidator
+from app.tools.sandbox import PathValidator, SecurityViolationError
 
 
 class ReadFileTool(BaseTool):
@@ -216,17 +216,32 @@ class SearchFilesTool(BaseTool):
         base_dir = PathValidator.resolve_safe_path(path, repository_path)
         if not base_dir.exists():
             raise FileNotFoundError(f"Search directory not found: {path}")
+        normalized_pattern = (pattern or "").replace("\\", "/")
+        if (
+            not normalized_pattern.strip()
+            or normalized_pattern.startswith("/")
+            or any(part == ".." for part in normalized_pattern.split("/"))
+            or ":" in normalized_pattern.split("/")[0]
+        ):
+            raise SecurityViolationError(
+                f"Invalid glob pattern: '{pattern}' (must stay inside the repository)."
+            )
 
         repo_root = Path(repository_path).resolve()
         matches: List[str] = []
 
         for p in base_dir.glob(pattern):
-            if not should_ignore(p):
-                try:
-                    rel = p.relative_to(repo_root)
-                    matches.append(str(rel).replace("\\", "/"))
-                except ValueError:
-                    continue
+            if should_ignore(p):
+                continue
+            try:
+                resolved = PathValidator.assert_safe_existing_file(p, repository_path)
+            except SecurityViolationError:
+                continue
+            try:
+                rel = resolved.relative_to(repo_root)
+                matches.append(rel.as_posix())
+            except ValueError:
+                continue
 
         matches.sort()
         if not matches:
@@ -270,25 +285,36 @@ class SearchCodeTool(BaseTool):
             raise FileNotFoundError(f"Search directory not found: {path}")
 
         repo_root = Path(repository_path).resolve()
-        compiled_regex = re.compile(query if is_regex else re.escape(query), re.IGNORECASE)
+        try:
+            compiled_regex = re.compile(query if is_regex else re.escape(query), re.IGNORECASE)
+        except re.error as error:
+            raise ValueError(f"Invalid regular expression: {error}")
+        try:
+            limit = max(1, min(1000, int(max_results)))
+        except (TypeError, ValueError):
+            limit = 50
 
         results: List[str] = []
         for file_path in base_dir.rglob("*"):
-            if not file_path.is_file() or should_ignore(file_path):
+            if file_path.is_symlink() or not file_path.is_file() or should_ignore(file_path):
+                continue
+            try:
+                resolved = PathValidator.assert_safe_existing_file(file_path, repository_path)
+            except SecurityViolationError:
                 continue
 
             try:
-                rel_path = str(file_path.relative_to(repo_root)).replace("\\", "/")
-                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                rel_path = resolved.relative_to(repo_root).as_posix()
+                with open(resolved, "r", encoding="utf-8", errors="ignore") as f:
                     for line_num, line in enumerate(f, start=1):
                         if compiled_regex.search(line):
                             results.append(f"{rel_path}:{line_num}: {line.strip()[:140]}")
-                            if len(results) >= max_results:
+                            if len(results) >= limit:
                                 break
             except Exception:
                 continue
 
-            if len(results) >= max_results:
+            if len(results) >= limit:
                 break
 
         if not results:

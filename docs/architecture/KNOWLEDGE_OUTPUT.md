@@ -1,4 +1,4 @@
-# `.kitehut/` output specification (knowledge schema v1)
+# `.kitehut/` output specification (knowledge schema v1, graph schema v2)
 
 ```
 .kitehut/
@@ -9,14 +9,15 @@
 ```
 
 ## graph/repository.json
-Serialized `CodeGraph` (`schema_version` = `CODE_GRAPH_SCHEMA_VERSION`, currently 1). Sorted and
+Serialized `CodeGraph` (`schema_version` = `CODE_GRAPH_SCHEMA_VERSION`, currently 2; schema 2 adds `INHERITS`, and schema-1 artifacts remain readable). Sorted and
 deterministic: the same sources produce byte-identical output, independent of machine or checkout
 location. The runtime-only `repository.root_path` is **never** serialized. Validated before writing and on
 load; written atomically.
 
 ## knowledge/*.md
 Every page starts with `<!-- kitehut:generated -->`. Content is limited to facts in the graph: paths,
-kinds, line ranges, and **resolved** relationships. Unresolved calls/imports are counted, never guessed.
+kinds, line ranges, and **resolved** relationships. Unresolved, ambiguous, external and dynamic
+relationships are counted or reported separately, never guessed.
 Source links are relative (`../../../path/to/file.py#L10-L20`). Page names are slugs (`/` becomes `__`),
 collision-free and case-insensitively unique. Large repos are bounded by `--max-module-pages` (default
 500) and `--max-symbol-pages` (default 1500), ranked by importers / incoming calls; the remainder stays in

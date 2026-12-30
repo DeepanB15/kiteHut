@@ -13,20 +13,30 @@ Guarantees
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 from app.knowledge.constants import (
     GENERATED_MARKER,
     MARKER_SCAN_BYTES,
     OUTPUT_DIR_NAME,
 )
-from app.knowledge.errors import RepositoryPathError, UnsafeOutputError
+from app.knowledge.errors import KiteHutError, RepositoryPathError, UnsafeOutputError
 
 PathLike = Union[str, "os.PathLike[str]"]
+
+#: Name of the manifest that marks the committed generation.
+MANIFEST_FILE_NAME = "current.json"
+GENERATIONS_DIR_NAME = ".generations"
+STAGING_DIR_NAME = ".staging"
+_GENERATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def resolve_repository_root(path: PathLike) -> Path:
@@ -58,13 +68,31 @@ def is_generated_file(path: Path) -> bool:
 
 @dataclass(frozen=True)
 class OutputLayout:
-    """Well-known locations inside ``<repo>/.kitehut``."""
+    """Well-known locations inside ``<repo>/.kitehut``.
+
+    ``base_dir`` lets callers address a staging directory or a committed
+    generation directory with the same safe-write helpers.  When it is omitted
+    the legacy top-level ``.kitehut`` directory is used.
+    """
 
     root: Path
+    base_dir: Optional[Path] = None
 
     @property
     def base(self) -> Path:
-        return self.root / OUTPUT_DIR_NAME
+        return self.base_dir if self.base_dir is not None else self.root / OUTPUT_DIR_NAME
+
+    @property
+    def manifest_file(self) -> Path:
+        return self.root / OUTPUT_DIR_NAME / MANIFEST_FILE_NAME
+
+    @property
+    def generations_dir(self) -> Path:
+        return self.root / OUTPUT_DIR_NAME / GENERATIONS_DIR_NAME
+
+    @property
+    def staging_dir(self) -> Path:
+        return self.root / OUTPUT_DIR_NAME / STAGING_DIR_NAME
 
     @property
     def graph_dir(self) -> Path:
@@ -119,7 +147,9 @@ class OutputLayout:
             )
         try:
             base.mkdir(exist_ok=True)
-            if base.resolve().parent != self.root.resolve():
+            resolved_base = base.resolve()
+            root_real = self.root.resolve()
+            if resolved_base != root_real and root_real not in resolved_base.parents:
                 raise UnsafeOutputError(
                     f"Refusing to write: '{OUTPUT_DIR_NAME}' resolves outside the repository."
                 )
@@ -250,6 +280,93 @@ def atomic_write_text(
                 os.unlink(tmp_name)
             except OSError:
                 pass
+
+
+def sha256_file(path: Path) -> str:
+    """Return the lowercase SHA-256 hex digest of a file's raw bytes."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def valid_generation_id(value: object) -> bool:
+    return isinstance(value, str) and bool(_GENERATION_ID_RE.fullmatch(value))
+
+
+def read_manifest(root: Path) -> Tuple[str, Optional[dict], Optional[str]]:
+    """Read ``.kitehut/current.json``.
+
+    Returns ``(status, manifest, message)`` where status is ``"absent"``
+    (legacy layout without a manifest), ``"ok"`` or ``"invalid"``.
+    """
+    base = Path(root) / OUTPUT_DIR_NAME
+    path = base / MANIFEST_FILE_NAME
+    if path.is_symlink():
+        return "invalid", None, ".kitehut/current.json is a symbolic link."
+    if not path.exists():
+        return "absent", None, None
+    if not path.is_file():
+        return "invalid", None, ".kitehut/current.json is not a regular file."
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        return "invalid", None, f"Manifest is unreadable or invalid JSON ({exc.__class__.__name__})."
+    if not isinstance(data, dict):
+        return "invalid", None, "Manifest must be a JSON object."
+    generation_id = data.get("generation_id")
+    if not valid_generation_id(generation_id):
+        return "invalid", None, "Manifest generation_id is missing or invalid."
+    artifacts = data.get("artifacts")
+    if not isinstance(artifacts, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in artifacts.items()
+    ):
+        return "invalid", None, "Manifest artifacts map is missing or invalid."
+    generation_dir = base / GENERATIONS_DIR_NAME / generation_id
+    if generation_dir.is_symlink():
+        return "invalid", None, "Committed generation directory is a symbolic link."
+    if not generation_dir.is_dir():
+        return "invalid", None, "Manifest points to a missing generation directory."
+    try:
+        base_real = base.resolve()
+        gen_real = generation_dir.resolve()
+    except (OSError, RuntimeError) as exc:
+        return "invalid", None, f"Committed generation directory cannot be resolved ({exc})."
+    if base_real not in gen_real.parents:
+        return "invalid", None, "Committed generation directory escapes .kitehut."
+    return "ok", data, None
+
+
+def committed_base(root: Path) -> Tuple[Path, Optional[dict], Optional[str]]:
+    """Return the directory containing the committed artifact set.
+
+    With a valid manifest this is the committed generation directory; without
+    a manifest it falls back to the top-level ``.kitehut`` (legacy layout).
+    On an invalid manifest it returns the top-level directory and the error.
+    """
+    base = Path(root) / OUTPUT_DIR_NAME
+    status, manifest, message = read_manifest(root)
+    if status == "ok":
+        return base / GENERATIONS_DIR_NAME / manifest["generation_id"], manifest, None
+    if status == "invalid":
+        return base, None, message
+    return base, None, None
+
+
+def remove_generated_tree(path: Path, root: Path) -> None:
+    """Delete a generated staging/generation directory, never following links."""
+    try:
+        path_resolved = path.resolve()
+        root_resolved = Path(root).resolve()
+    except (OSError, RuntimeError):
+        return
+    base = (root_resolved / OUTPUT_DIR_NAME).resolve()
+    if base not in path_resolved.parents and path_resolved != base:
+        return
+    if path.is_symlink() or not path.is_dir():
+        return
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def prune_stale_generated(

@@ -5,21 +5,33 @@ from __future__ import annotations
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from app.code_graph.discovery import RepositoryScanner
 from app.code_graph.models import CodeGraph, GraphBuildStatus
 from app.code_graph.serialization import deserialize_graph_json
 from app.knowledge.errors import KiteHutError, KnowledgeNotFoundError
+from app.knowledge.integrity import STATE_MISSING, STATE_OK, validate_artifacts
 from app.knowledge.metadata import (
     FreshnessReport,
     KnowledgeMetadata,
     diff_file_hashes,
     read_metadata,
 )
-from app.knowledge.safe_io import OutputLayout, resolve_repository_root
+from app.knowledge.safe_io import (
+    OutputLayout,
+    committed_base,
+    read_manifest,
+    resolve_repository_root,
+)
 
 MAX_PAGE_BYTES = 200_000
+
+
+def _read_layout(root: Path) -> Tuple[OutputLayout, Optional[dict], Optional[str]]:
+    """Return the layout for committed artifacts, manifest and manifest error."""
+    base, manifest, error = committed_base(root)
+    return OutputLayout(root, base_dir=base), manifest, error
 
 
 def current_file_hashes(root: Path, exclude_dirs=(), max_files: int = 10_000):
@@ -35,21 +47,81 @@ def current_file_hashes(root: Path, exclude_dirs=(), max_files: int = 10_000):
 
 
 def check_freshness(path) -> FreshnessReport:
-    """Compare stored metadata with the current working tree (read-only)."""
+    """Compare stored metadata with the current working tree (read-only).
+
+    The complete committed artifact set is validated before freshness is
+    reported.  A graph file alone never makes knowledge "fresh".
+    """
     root = resolve_repository_root(path)
-    layout = OutputLayout(root)
+    manifest_status, _manifest, manifest_error = read_manifest(root)
+    if manifest_status == "invalid":
+        return FreshnessReport(
+            state="invalid",
+            message=f"Committed generation manifest is invalid: {manifest_error}",
+            integrity_errors=[manifest_error or "invalid manifest"],
+        )
+    layout, manifest, _ = _read_layout(root)
+    top_layout = OutputLayout(root)
+
     try:
         meta = read_metadata(layout)
     except KnowledgeNotFoundError as exc:
-        state = "not_analyzed" if not layout.metadata_file.exists() else "invalid"
-        return FreshnessReport(state=state, message=str(exc))
-    if not layout.graph_file.is_file() or layout.graph_file.is_symlink():
+        if manifest_status == "ok":
+            state = "missing"
+            message = f"Committed generation metadata is missing: {exc}"
+        elif top_layout.metadata_file.exists() or top_layout.metadata_file.is_symlink():
+            state = "invalid"
+            message = str(exc)
+        else:
+            state = "not_analyzed"
+            message = str(exc)
+        return FreshnessReport(state=state, message=message)
+
+    # Top-level metadata is the compatibility mirror.  If it exists it must
+    # describe the same committed generation (corruption is reported, not
+    # hidden behind the generation directory).
+    if manifest is not None and top_layout.metadata_file.exists():
+        try:
+            top_meta = read_metadata(top_layout)
+        except KnowledgeNotFoundError as exc:
+            return FreshnessReport(
+                state="invalid",
+                message=f"Top-level .kitehut/metadata.json is invalid: {exc}",
+                generated_at=meta.generated_at,
+                generation_status=meta.generation_status,
+                generation_id=meta.generation_id or None,
+                integrity_errors=[str(exc)],
+            )
+        if top_meta.generation_id != meta.generation_id or top_meta.source_digest != meta.source_digest:
+            return FreshnessReport(
+                state="invalid",
+                message="Top-level .kitehut/metadata.json does not match the committed generation.",
+                generated_at=meta.generated_at,
+                generation_status=meta.generation_status,
+                generation_id=meta.generation_id or None,
+                integrity_errors=["top-level metadata generation mismatch"],
+            )
+
+    check = validate_artifacts(root, layout, manifest)
+    if check.state != STATE_OK:
+        if check.state == STATE_MISSING:
+            state = "missing"
+            detail = "Missing generated artifact(s): " + ", ".join(check.missing[:8])
+        else:
+            state = "invalid"
+            detail = "Generated artifacts failed integrity validation: " + "; ".join(
+                check.errors[:4]
+            )
         return FreshnessReport(
-            state="invalid",
-            message="metadata.json exists but graph/repository.json is missing. Run 'kitehut refresh <path>'.",
+            state=state,
+            message=detail + " Run 'kitehut refresh <path>' to regenerate.",
             generated_at=meta.generated_at,
             generation_status=meta.generation_status,
+            generation_id=meta.generation_id or None,
+            missing_artifacts=list(check.missing),
+            integrity_errors=list(check.errors),
         )
+
     hashes, digest, _ = current_file_hashes(root, meta.exclude_dirs, meta.max_files)
     added, removed, modified = diff_file_hashes(meta.file_hashes, hashes)
     from app.knowledge.constants import KITEHUT_VERSION
@@ -57,29 +129,45 @@ def check_freshness(path) -> FreshnessReport:
     mismatch = meta.kitehut_version != KITEHUT_VERSION
     if digest == meta.source_digest and not (added or removed or modified):
         return FreshnessReport(
-            state="fresh", message="Knowledge is up to date with the source tree.",
-            generated_at=meta.generated_at, generation_status=meta.generation_status,
+            state="fresh",
+            message="Knowledge is up to date with the source tree.",
+            generated_at=meta.generated_at,
+            generation_status=meta.generation_status,
+            generation_id=meta.generation_id or None,
             kitehut_version_mismatch=mismatch,
         )
     return FreshnessReport(
         state="stale",
-        message=(f"Source changed since generation: {len(added)} added, {len(removed)} removed, "
-                 f"{len(modified)} modified. Run 'kitehut refresh <path>'."),
-        generated_at=meta.generated_at, generation_status=meta.generation_status,
-        added=added, removed=removed, modified=modified, kitehut_version_mismatch=mismatch,
+        message=(
+            f"Source changed since generation: {len(added)} added, {len(removed)} removed, "
+            f"{len(modified)} modified. Run 'kitehut refresh <path>'."
+        ),
+        generated_at=meta.generated_at,
+        generation_status=meta.generation_status,
+        generation_id=meta.generation_id or None,
+        added=added,
+        removed=removed,
+        modified=modified,
+        kitehut_version_mismatch=mismatch,
     )
 
 
-# Parsed graphs, keyed by (root, mtime_ns, size) of repository.json.  A refresh rewrites the
-# file, which changes the key, so a cached graph is never served after regeneration.  Bounded.
+# Parsed graphs, keyed by (path, mtime_ns, size) of the committed repository.json.
+# A refresh writes a new generation directory, so the key changes and a cached
+# graph is never served after regeneration.  Bounded.
 _GRAPH_CACHE: "OrderedDict[tuple, CodeGraph]" = OrderedDict()
 _GRAPH_CACHE_MAX = 3
 
 
 def load_graph(path) -> CodeGraph:
-    """Load and validate ``.kitehut/graph/repository.json`` (cached per file version)."""
+    """Load and validate the committed ``graph/repository.json`` (cached per file version)."""
     root = resolve_repository_root(path)
-    layout = OutputLayout(root)
+    layout, _manifest, manifest_error = _read_layout(root)
+    if manifest_error:
+        raise KnowledgeNotFoundError(
+            f"Committed generation manifest is invalid ({manifest_error}). "
+            "Run 'kitehut refresh <path>' or 'kitehut analyze <path>' to regenerate it."
+        )
     gf = layout.graph_file
     if gf.is_symlink() or not gf.is_file():
         raise KnowledgeNotFoundError(
@@ -87,7 +175,7 @@ def load_graph(path) -> CodeGraph:
         )
     try:
         st = gf.stat()
-        cache_key = (str(root), st.st_mtime_ns, st.st_size)
+        cache_key = (str(gf), st.st_mtime_ns, st.st_size)
     except OSError:
         cache_key = None
     if cache_key is not None and cache_key in _GRAPH_CACHE:
@@ -115,12 +203,18 @@ def load_graph(path) -> CodeGraph:
 
 
 def load_metadata(path) -> KnowledgeMetadata:
-    return read_metadata(OutputLayout(resolve_repository_root(path)))
+    root = resolve_repository_root(path)
+    layout, _manifest, manifest_error = _read_layout(root)
+    if manifest_error:
+        raise KnowledgeNotFoundError(f"Committed generation manifest is invalid: {manifest_error}")
+    return read_metadata(layout)
 
 
 def list_knowledge_pages(path) -> List[str]:
     """Relative paths (to ``knowledge/``) of all generated Markdown pages."""
-    layout = OutputLayout(resolve_repository_root(path))
+    layout, _manifest, manifest_error = _read_layout(resolve_repository_root(path))
+    if manifest_error:
+        return []
     base = layout.knowledge_dir
     if base.is_symlink() or not base.is_dir():
         return []
@@ -134,7 +228,9 @@ def list_knowledge_pages(path) -> List[str]:
 
 def read_knowledge_page(path, relative: str = "INDEX.md") -> str:
     """Read one generated page, refusing traversal, symlinks and non-Markdown."""
-    layout = OutputLayout(resolve_repository_root(path))
+    layout, _manifest, manifest_error = _read_layout(resolve_repository_root(path))
+    if manifest_error:
+        raise KiteHutError(f"Committed generation manifest is invalid: {manifest_error}")
     rel = (relative or "").replace("\\", "/").strip()
     parts = [p for p in rel.split("/") if p not in ("", ".")]
     if not parts or rel.startswith("/") or ".." in parts or not parts[-1].endswith(".md"):

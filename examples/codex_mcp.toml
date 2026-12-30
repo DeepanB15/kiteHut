@@ -1,0 +1,3 @@
+[mcp_servers.kitehut]
+command = "kitehut"
+args = ["mcp", "/path/to/your/project"]

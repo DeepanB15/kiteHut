@@ -16,6 +16,19 @@ on:
   pull_request:
 
 jobs:
+  docs-check:
+    name: Documentation Consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Check docs baseline (no network)
+        run: python scripts/check_docs.py
+
   backend-tests:
     name: Backend Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest

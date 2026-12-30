@@ -1,6 +1,11 @@
 # Phase 3F — Impact Analysis Integration: Subphase A Design
 
-**Status:** design for engineering review. No implementation code written yet.
+> **Historical design document.** Impact analysis was implemented after this design was written
+> (`kitehut impact`, `kitehut_impact`). Current behaviour is documented in
+> [integrations/MCP.md](integrations/MCP.md) and [CHANGELOG.md](../CHANGELOG.md). This file is
+> kept for traceability; the “not implemented yet” and known-defect notes below are historical.
+
+**Status:** design for engineering review (historical). No implementation code existed at the time of writing.
 **Scope:** unify Phase 3B (change detection), 3C (file/symbol mapping), 3D (impact
 propagation) and 3E (explainable ranking) into one read-only workflow, then expose it
 through the CLI and MCP.

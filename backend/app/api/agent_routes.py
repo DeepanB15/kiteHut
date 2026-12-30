@@ -30,6 +30,11 @@ from app.api.remediation_security import (
     authorize_remediation_repository,
     require_remediation_approver,
 )
+from app.api.agent_security import (
+    authorize_agent_repository,
+    authorize_agent_websocket,
+    require_agent_api_access,
+)
 from app.agent.runtime.core import get_agent_core
 from app.agent.state.agent_state import AgentState, TaskStatus
 from app.intelligence.models.findings import Finding, FindingCategory, FindingSeverity
@@ -132,16 +137,18 @@ def _state_to_response(state: AgentState) -> AgentTaskResponse:
     status_code=status.HTTP_201_CREATED,
     summary="Create a new agent task",
 )
-def create_agent_task(request: CreateAgentTaskRequest):
+def create_agent_task(
+    request: CreateAgentTaskRequest,
+    _access: str = Depends(require_agent_api_access),
+):
     """
     Initialize an agent task in the workspace.
     Validates repository path and registers memory/permission managers.
     """
-    repo_path = Path(request.repository_path).resolve()
-    if not repo_path.exists() or not repo_path.is_dir():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Repository path '{request.repository_path}' does not exist or is not a directory.",
+    repo_path = authorize_agent_repository(request.repository_path)
+    if request.auto_allow_all:
+        logger.warning(
+            "Ignoring client-controlled auto_allow_all=true; API tasks always require approval for mutating tools."
         )
 
     core = get_agent_core()
@@ -149,8 +156,9 @@ def create_agent_task(request: CreateAgentTaskRequest):
         repository_path=str(repo_path),
         user_goal=request.user_goal,
         session_id=request.session_id,
-        auto_allow_safe=request.auto_allow_safe,
-        auto_allow_all=request.auto_allow_all,
+        auto_allow_safe=bool(request.auto_allow_safe),
+        # Never trust a client-supplied bypass flag.
+        auto_allow_all=False,
     )
     return _state_to_response(state)
 
@@ -160,7 +168,7 @@ def create_agent_task(request: CreateAgentTaskRequest):
     response_model=AgentTaskListResponse,
     summary="List all agent tasks",
 )
-def list_agent_tasks():
+def list_agent_tasks(_access: str = Depends(require_agent_api_access)):
     """List all registered agent tasks."""
     core = get_agent_core()
     tasks = [_state_to_response(s) for s in core.tasks.values()]
@@ -172,7 +180,7 @@ def list_agent_tasks():
     response_model=AgentTaskResponse,
     summary="Get task status and details",
 )
-def get_agent_task(task_id: str):
+def get_agent_task(task_id: str, _access: str = Depends(require_agent_api_access)):
     """Retrieve detailed state and history for a specific task."""
     core = get_agent_core()
     state = core.get_task(task_id)
@@ -181,6 +189,7 @@ def get_agent_task(task_id: str):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task '{task_id}' not found.",
         )
+    authorize_agent_repository(state.repository_path)
     return _state_to_response(state)
 
 
@@ -193,6 +202,7 @@ def run_agent_task(
     task_id: str,
     background: bool = Query(False, description="Run task in background"),
     background_tasks: BackgroundTasks = None,
+    _access: str = Depends(require_agent_api_access),
 ):
     """
     Execute task execution loop until completion or an approval boundary.
@@ -205,6 +215,7 @@ def run_agent_task(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task '{task_id}' not found.",
         )
+    authorize_agent_repository(state.repository_path)
 
     if background:
         if background_tasks is not None:
@@ -227,7 +238,11 @@ def run_agent_task(
     response_model=AgentTaskResponse,
     summary="Submit user approval decision",
 )
-def handle_task_approval(task_id: str, request: TaskApprovalRequest):
+def handle_task_approval(
+    task_id: str,
+    request: TaskApprovalRequest,
+    _access: str = Depends(require_agent_api_access),
+):
     """
     Submit permission decision (ALLOW_ONCE, ALLOW_FOR_TASK, ALLOW_FOR_REPO, DENY)
     and resume task execution loop.
@@ -239,6 +254,7 @@ def handle_task_approval(task_id: str, request: TaskApprovalRequest):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task '{task_id}' not found.",
         )
+    authorize_agent_repository(state.repository_path)
 
     try:
         decision_enum = DecisionType(request.decision.upper())
@@ -268,11 +284,17 @@ def handle_task_approval(task_id: str, request: TaskApprovalRequest):
     response_model=AgentTaskResponse,
     summary="Cancel active agent task",
 )
-def cancel_agent_task(task_id: str):
+def cancel_agent_task(task_id: str, _access: str = Depends(require_agent_api_access)):
     """Cancel an active or waiting agent task."""
     core = get_agent_core()
-    success = core.cancel_task(task_id)
-    if not success:
+    state = core.get_task(task_id)
+    if not state:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Task '{task_id}' not found.",
+        )
+    authorize_agent_repository(state.repository_path)
+    if not core.cancel_task(task_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task '{task_id}' not found.",
@@ -286,7 +308,7 @@ def cancel_agent_task(task_id: str):
     response_model=TaskRollbackResponse,
     summary="Rollback workspace modifications",
 )
-def rollback_agent_task(task_id: str):
+def rollback_agent_task(task_id: str, _access: str = Depends(require_agent_api_access)):
     """Restore all files modified during this task to their initial state."""
     core = get_agent_core()
     state = core.get_task(task_id)
@@ -295,6 +317,7 @@ def rollback_agent_task(task_id: str):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task '{task_id}' not found.",
         )
+    authorize_agent_repository(state.repository_path)
 
     try:
         restored = core.rollback_task(task_id)
@@ -414,6 +437,10 @@ async def agent_task_websocket(websocket: WebSocket, task_id: str):
     Real-time interactive WebSocket stream for an agent task.
     Streams plan generation, tool execution logs, observations, and interactive approvals.
     """
+    auth_error = authorize_agent_websocket(websocket)
+    if auth_error is not None:
+        await websocket.close(code=1008, reason=auth_error)
+        return
     await websocket.accept()
     core = get_agent_core()
     state = core.get_task(task_id)
@@ -423,6 +450,17 @@ async def agent_task_websocket(websocket: WebSocket, task_id: str):
             "event": "error",
             "task_id": task_id,
             "message": f"Task '{task_id}' not found.",
+        })
+        await websocket.close(code=1008)
+        return
+
+    try:
+        authorize_agent_repository(state.repository_path)
+    except HTTPException as exc:
+        await websocket.send_json({
+            "event": "error",
+            "task_id": task_id,
+            "message": str(exc.detail),
         })
         await websocket.close(code=1008)
         return

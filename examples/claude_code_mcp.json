@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kitehut": {
+      "command": "kitehut",
+      "args": ["mcp", "/path/to/your/project"]
+    }
+  }
+}

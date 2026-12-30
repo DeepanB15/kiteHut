@@ -83,7 +83,24 @@ class KiteHutMCPServer:
         self.repository_path = repository_path or "."
         self.allow_agent_tools = self._default_allow_agent_tools if allow_agent_tools is None else allow_agent_tools
         self.registry = create_default_tool_registry()
-        self.permission_manager = PermissionManager()
+        # Mutating tools are only registered (and therefore advertised) when
+        # the operator explicitly enabled them.  In that mode the startup flag
+        # is the approval decision for each call (ALLOW_ONCE); without the flag
+        # mutating tools are not registered at all, which is fail-closed.
+        approval_callback = None
+        if self.allow_agent_tools:
+            from app.agent.permissions.policies import DecisionType, PermissionRequest
+
+            def _mcp_approve(request: PermissionRequest) -> DecisionType:
+                logger.info(
+                    "MCP operator approval (--allow-agent-tools): tool=%s repository=%s",
+                    request.tool_name,
+                    request.repository_path,
+                )
+                return DecisionType.ALLOW_ONCE
+
+            approval_callback = _mcp_approve
+        self.permission_manager = PermissionManager(approval_callback=approval_callback)
         self._knowledge_tool_names: List[str] = []
         if self._include_knowledge_tools:
             self._register_knowledge_tools(resolve_repository_root(self.repository_path))

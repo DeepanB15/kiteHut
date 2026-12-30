@@ -38,7 +38,7 @@ def _handle_errors(fn: Callable) -> Callable:
     def wrapper(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except KiteHutError as exc:
+        except (KiteHutError, OSError) as exc:
             print_error(str(exc))
             sys.exit(1)
     return wrapper
@@ -140,6 +140,9 @@ def refresh_command(path, force, strict):
     result = refresh(path, GenerationOptions(progress=lambda m: print_info(m + "...")), force=force)
     if result.up_to_date:
         print_success("Already up to date; nothing was rewritten. (Use --force to regenerate.)")
+        if strict and result.status != "complete":
+            print_warning("--strict: build is partial; completeness requirements are not met.")
+            sys.exit(3)
         return
     prev, meta = result.previous, result.metadata
     _report(result, path, tuple(meta.outputs) if meta else (), strict, verb="Refreshed")
@@ -191,7 +194,9 @@ def evidence_command(path, statement, target_file, target_line, expected_pattern
 @click.command(name="mcp", help="Run the KiteHut MCP server (stdio) for Claude Code, Codex or any MCP client.")
 @click.argument("path", default=".", type=click.Path())
 @click.option("--allow-agent-tools", is_flag=True,
-              help="ALSO expose tools that can write/delete files, run commands and change git state. Off by default.")
+              help="Opt in to mutating agent tools (write/delete files, run shell commands, change git). "
+                   "Off by default (read-only). When on, the startup flag approves each call once; "
+                   "shell commands run on the host, not in an OS sandbox.")
 @_handle_errors
 def mcp_command(path, allow_agent_tools):
     from app.mcp.server import KiteHutMCPServer

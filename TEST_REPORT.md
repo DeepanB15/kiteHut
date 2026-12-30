@@ -1,4 +1,9 @@
-# Test report — KiteHut v0.1.0
+# Test report — KiteHut v0.1.0 (historical)
+
+> **Historical document.** These results are the v0.1.0 snapshot and were not rerun after the
+> v0.2.0 graph-intelligence work. The local `pytest_full.log` kept at the repository root for
+> the audited v0.2.0 development commit (`5a40b93`) records `1455 passed, 11 skipped`.
+> Use CI and a fresh `cd backend && pytest -q` for current test status.
 
 ## Historical Baseline (pre-session)
 Results from the initial commit (04c5413) before any session changes. Preserved as history.

@@ -138,6 +138,9 @@ def _traverse(
             for edge in adjacency.get(node_id, []):
                 if kinds is not None and edge.kind not in kinds:
                     continue
+                # Only confirmed (resolved) edges are traversable as facts.
+                if edge.resolution != ResolutionKind.RESOLVED:
+                    continue
                 other = edge.target_id if direction == "out" else edge.source_id
                 level_hits.append(
                     RelationshipHit(
@@ -209,6 +212,24 @@ def imports(graph: CodeGraph, file_id: str, depth: int = 1) -> QueryResult:
 def dependents(graph: CodeGraph, file_id: str, depth: int = 1) -> QueryResult:
     """Return IMPORTS edges whose target is ``file_id`` (incoming, ≤ depth)."""
     return _traverse(graph, file_id, depth=depth, kinds={EdgeKind.IMPORTS}, direction="in")
+
+
+def bases(graph: CodeGraph, symbol_id: str, depth: int = 1) -> QueryResult:
+    """Return INHERITS edges whose source is ``symbol_id`` (outgoing, ≤ depth).
+
+    Returns the base classes a symbol inherits from.  Only resolved edges
+    are traversed; ambiguous/unresolved observations are never followed.
+    """
+    return _traverse(graph, symbol_id, depth=depth, kinds={EdgeKind.INHERITS}, direction="out")
+
+
+def subclasses(graph: CodeGraph, symbol_id: str, depth: int = 1) -> QueryResult:
+    """Return INHERITS edges whose target is ``symbol_id`` (incoming, ≤ depth).
+
+    Returns the classes that inherit from a symbol.  Only resolved edges
+    are traversed; ambiguous/unresolved observations are never followed.
+    """
+    return _traverse(graph, symbol_id, depth=depth, kinds={EdgeKind.INHERITS}, direction="in")
 
 
 # ---------------------------------------------------------------------------
@@ -444,6 +465,8 @@ __all__ = [
     "callees",
     "imports",
     "dependents",
+    "bases",
+    "subclasses",
     "impacted_files",
     "impacted_symbols",
     "import_cycles",

@@ -37,6 +37,7 @@ class PermissionManager:
         # an action in another repository.
         self._task_grants: Dict[Tuple[str, str], Set[str]] = {}  # (task_id, repo_path) -> {tool_name}
         self._repo_grants: Dict[str, Set[str]] = {}  # repo_path -> {tool_name}
+        self._once_grants: Dict[Tuple[str, str], Set[str]] = {}  # (task_id, repo_path) -> {tool_name}
         self._denied_requests: Set[str] = set()
 
     def check_permission(self, request: PermissionRequest) -> bool:
@@ -66,6 +67,16 @@ class PermissionManager:
         )
         if request.tool_name in task_tools:
             logger.debug("Tool %s granted at task level", request.tool_name)
+            return True
+
+        # One-time approval (e.g. HTTP/WebSocket ALLOW_ONCE resumption)
+        once_key = (request.task_id, request.repository_path)
+        once_tools = self._once_grants.get(once_key, set())
+        if request.tool_name in once_tools:
+            once_tools.discard(request.tool_name)
+            if not once_tools:
+                self._once_grants.pop(once_key, None)
+            logger.info("Tool %s approved for one execution", request.tool_name)
             return True
 
         # Interactive approval handler
@@ -108,15 +119,31 @@ class PermissionManager:
         repository_path: Optional[str] = None,
     ) -> None:
         """Manually grant permission for a tool within a specific scope."""
-        if scope == DecisionType.ALLOW_FOR_TASK and task_id:
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            raise ValueError("A non-empty tool_name is required for a permission grant.")
+        if scope == DecisionType.ALLOW_FOR_TASK:
+            if not task_id:
+                raise ValueError("ALLOW_FOR_TASK grants require a task_id.")
             if not repository_path:
                 raise ValueError(
                     "ALLOW_FOR_TASK grants require a repository_path so the grant "
                     "cannot cross repository boundaries."
                 )
             self._task_grants.setdefault((task_id, repository_path), set()).add(tool_name)
-        elif scope == DecisionType.ALLOW_FOR_REPO and repository_path:
+        elif scope == DecisionType.ALLOW_FOR_REPO:
+            if not repository_path:
+                raise ValueError(
+                    "ALLOW_FOR_REPO grants require a repository_path."
+                )
             self._repo_grants.setdefault(repository_path, set()).add(tool_name)
+        elif scope == DecisionType.ALLOW_ONCE:
+            if not task_id or not repository_path:
+                raise ValueError(
+                    "ALLOW_ONCE grants require both task_id and repository_path."
+                )
+            self._once_grants.setdefault((task_id, repository_path), set()).add(tool_name)
+        else:
+            raise ValueError(f"Unsupported permission grant scope: {scope!r}")
 
     def revoke_task_grants(
         self, task_id: str, repository_path: Optional[str] = None
@@ -141,4 +168,5 @@ class PermissionManager:
         """Clear all grants across all scopes."""
         self._task_grants.clear()
         self._repo_grants.clear()
+        self._once_grants.clear()
         self._denied_requests.clear()

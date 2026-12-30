@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from app import __version__
 from app.cli.main import cli
 from app.mcp.knowledge_tools import KnowledgeTools, TOOL_SPECS
 from app.mcp.server import KiteHutMCPServer, RepoLensMCPServer
@@ -118,7 +119,7 @@ def _stdio_server_params(repo):
 
 
 def test_mcp_stdio_advertises_application_version(analyzed):
-    """The initialize handshake must report KiteHut 0.1.0, not the MCP SDK version."""
+    """The initialize handshake must report KiteHut's own version, not the MCP SDK version."""
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
     repo, _ = analyzed
@@ -131,7 +132,7 @@ def test_mcp_stdio_advertises_application_version(analyzed):
 
     init = asyncio.run(asyncio.wait_for(go(), 60))
     assert init.serverInfo.name == "KiteHut"
-    assert init.serverInfo.version == "0.1.0"
+    assert init.serverInfo.version == __version__
 
 
 def test_mcp_stdio_protocol_smoke(analyzed):

@@ -7,7 +7,7 @@ Ranked candidates are de-duplicated (no nested/overlapping spans), checked for
 source freshness against the graph's content hashes, and packed into a token
 budget.  Every item carries its path and line range.
 
-Honest scope for v0.1.0: this is deterministic lexical + graph-structure
+Honest scope: this is deterministic lexical + graph-structure
 ranking.  It does not use embeddings, and it is not wired into the legacy
 vector/hybrid retrieval pipeline (``app.retrieval`` / ``app.rag``).
 """
@@ -160,10 +160,11 @@ def retrieve_context(
         if sc > 0:
             scores[sym.id], reasons[sym.id] = sc, why
 
-    # Graph guidance: callers/callees of the strongest direct hits (decayed).
+    # Graph guidance: callers/callees/inheritance of the strongest direct hits (decayed).
     seeds = sorted(scores, key=lambda i: (-scores[i], i))[:3]
     for seed in seeds:
-        for table, label in ((idx.calls_out, "callee of top hit"), (idx.calls_in, "caller of top hit")):
+        for table, label in ((idx.calls_out, "callee of top hit"), (idx.calls_in, "caller of top hit"),
+                             (idx.inherits_out, "base of top hit"), (idx.inherits_in, "subclass of top hit")):
             for other, _edge in table.get(seed, ())[:8]:
                 if other.kind == SymbolKind.MODULE:
                     continue

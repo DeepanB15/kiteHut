@@ -1,6 +1,11 @@
 # Phase 11 Implementation Plan — Code Graph MVP
 
-**Status:** Proposed; not implemented  
+> **Historical planning document.** The Code Graph MVP described here was implemented and later
+> extended; statements such as “Proposed; not implemented” describe the planning baseline. See
+> [../FEATURES.md](../FEATURES.md) for current status.
+
+**Status:** Proposed; not implemented (at time of writing)
+
 **Scope:** Python-first, local, in-memory Code Graph foundation  
 **Prerequisite:** Approval of ATP-01 scope and contracts  
 **Non-goals:** Application startup, database persistence, frontend work, autonomous edits, broad language support, or replacement of the LangGraph workflow

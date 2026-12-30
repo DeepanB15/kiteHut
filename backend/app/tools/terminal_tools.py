@@ -16,14 +16,14 @@ from typing import Any, Dict, Optional
 
 from app.agent.permissions.policies import PermissionType, RiskLevel
 from app.tools.base import BaseTool
-from app.tools.sandbox import CommandValidator, PathValidator
+from app.tools.sandbox import CommandValidator, PathValidator, clamp_timeout, safe_subprocess_env
 
 
 class RunCommandTool(BaseTool):
     """Tool to execute shell commands within the repository directory."""
 
     name = "run_command"
-    description = "Execute a shell command inside the repository workspace with timeout and security checks."
+    description = "Execute a shell command inside the repository workspace with timeout and best-effort checks (not an OS sandbox)."
     permission_type = PermissionType.EXECUTE
     risk_level = RiskLevel.APPROVAL_REQUIRED
 
@@ -48,10 +48,13 @@ class RunCommandTool(BaseTool):
         **kwargs,
     ) -> str:
         CommandValidator.validate_command(command)
+        bounded_timeout = clamp_timeout(timeout, default=60, maximum=300)
 
         work_dir = PathValidator.resolve_safe_path(cwd or ".", repository_path)
         if not work_dir.exists():
             raise FileNotFoundError(f"Working directory not found: {cwd}")
+        if not work_dir.is_dir():
+            raise NotADirectoryError(f"Working directory is not a directory: {cwd}")
 
         try:
             process = subprocess.run(
@@ -60,7 +63,8 @@ class RunCommandTool(BaseTool):
                 shell=True,
                 capture_output=True,
                 text=True,
-                timeout=timeout,
+                timeout=bounded_timeout,
+                env=safe_subprocess_env(),
             )
 
             stdout = process.stdout.strip()
@@ -79,7 +83,7 @@ class RunCommandTool(BaseTool):
             return "\n\n".join(output_parts)
 
         except subprocess.TimeoutExpired:
-            raise TimeoutError(f"Command timed out after {timeout} seconds: {command}")
+            raise TimeoutError(f"Command timed out after {bounded_timeout} seconds: {command}")
         except Exception as error:
             raise RuntimeError(f"Command execution error: {error}")
 
@@ -131,6 +135,7 @@ class RunTestsTool(BaseTool):
                 cmd = f'"{py_exec}" -m pytest {path}' if path else f'"{py_exec}" -m pytest'
 
         CommandValidator.validate_command(cmd)
+        bounded_timeout = clamp_timeout(timeout, default=30, maximum=300)
 
         try:
             process = subprocess.run(
@@ -139,7 +144,8 @@ class RunTestsTool(BaseTool):
                 shell=True,
                 capture_output=True,
                 text=True,
-                timeout=timeout,
+                timeout=bounded_timeout,
+                env=safe_subprocess_env(),
             )
 
             status = "PASSED" if process.returncode == 0 else "FAILED"
@@ -147,7 +153,7 @@ class RunTestsTool(BaseTool):
             return f"=== TEST RUN: {status} (Exit Code: {process.returncode}) ===\nCommand: {cmd}\n\n{out}"
 
         except subprocess.TimeoutExpired:
-            raise TimeoutError(f"Test suite timed out after {timeout} seconds: {cmd}")
+            raise TimeoutError(f"Test suite timed out after {bounded_timeout} seconds: {cmd}")
         except Exception as error:
             raise RuntimeError(f"Error running tests: {error}")
 
@@ -198,6 +204,7 @@ class RunLinterTool(BaseTool):
             capture_output=True,
             text=True,
             timeout=60,
+            env=safe_subprocess_env(),
         )
 
         out = process.stdout.strip() or process.stderr.strip() or "No linter issues found."
@@ -250,6 +257,7 @@ class RunTypecheckTool(BaseTool):
             capture_output=True,
             text=True,
             timeout=60,
+            env=safe_subprocess_env(),
         )
 
         out = process.stdout.strip() or process.stderr.strip() or "Type check passed with no errors."

@@ -31,6 +31,8 @@ from app.code_graph.models import (
 from app.code_graph.queries import (
     callers,
     callees,
+    bases,
+    subclasses,
     find_symbols,
     imports,
 )
@@ -247,6 +249,30 @@ def discover_graph_candidates(
                         provenance=_edge_provenance(hit),
                     )
                 )
+
+        # INHERITS edges connect class symbols; traverse both directions.
+        for hit in bases(graph, symbol.id, depth=bounded_depth):
+            add(
+                _node_candidate(
+                    hit.target_id,
+                    symbols_by_id=symbols_by_id,
+                    files_by_id=files_by_id,
+                    graph_score=base_score * 0.75,
+                    depth=hit.depth,
+                    provenance=_edge_provenance(hit),
+                )
+            )
+        for hit in subclasses(graph, symbol.id, depth=bounded_depth):
+            add(
+                _node_candidate(
+                    hit.source_id,
+                    symbols_by_id=symbols_by_id,
+                    files_by_id=files_by_id,
+                    graph_score=base_score * 0.7,
+                    depth=hit.depth,
+                    provenance=_edge_provenance(hit),
+                )
+            )
 
     return [
         candidate

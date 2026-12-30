@@ -15,10 +15,12 @@ kitehut mcp /path/to/project --allow-agent-tools   # opt in to tools that write/
 | `kitehut_search_symbols` | find symbols by name |
 | `kitehut_find_callers` / `kitehut_find_callees` | confirmed call relationships plus separate `potential_*` (ambiguous) and `unresolved_*` reference lists |
 | `kitehut_find_dependencies` | resolved imports / dependents, plus `external_imports` and `uncertain_imports` |
+| `kitehut_find_inheritance` | inheritance (base classes / subclasses) for a symbol or all classes, with resolution certainty. Ambiguous/unresolved/external bases are never reported as confirmed edges |
 | `kitehut_get_context` | token-budgeted context with `path:line` references |
 | `kitehut_get_evidence` | source-backed evidence + verdict |
 | `kitehut_read_knowledge` | read a generated Markdown page (path-confined to `.kitehut/knowledge`) |
 | `kitehut_check_freshness` | fresh / stale / missing, with changed files |
+| `kitehut_relationship_certainty` | summary of relationship resolution states (resolved/unresolved/ambiguous/external/dynamic) across the whole graph, by kind |
 | `kitehut_impact` | static change impact analysis: detected changes, mapped symbols, ranked impacts with evidence; accepts `base`, `working_tree`, `staged_only`, `untracked`, `depth`, `kinds`, `exclusions`, `max_results`, `max_ranked`, `graph`, `max_files`, `exclude`. The additive `graph` section reports uncertain relationships (`graph.unknown_impacts`) at changed files and incoming uncertain candidates that point at changed symbols/files; external records are excluded and uncertain records never appear as confirmed dependency paths |
 | `kitehut_traverse` | bounded, deterministic, read-only graph traversal from one node; accepts `start_node_id`, `direction`, `depth`, `kinds`, `exclusions`, `max_results`, `include_paths`, `include_unresolved` |
 

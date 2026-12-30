@@ -31,6 +31,7 @@ class KnowledgeMetadata(BaseModel):
     kitehut_version: str = KITEHUT_VERSION
     knowledge_schema_version: int = KNOWLEDGE_SCHEMA_VERSION
     graph_schema_version: int = CODE_GRAPH_SCHEMA_VERSION
+    generation_id: str = ""
     generated_at: str
     repository_name: str
     repository_id: str
@@ -89,18 +90,25 @@ def read_metadata(layout: OutputLayout) -> KnowledgeMetadata:
 class FreshnessReport:
     """Result of comparing stored metadata with the current working tree."""
 
-    state: str  # "fresh" | "stale" | "not_analyzed" | "invalid"
+    state: str  # "fresh" | "stale" | "not_analyzed" | "missing" | "invalid"
     message: str
     generated_at: Optional[str] = None
     generation_status: Optional[str] = None
+    generation_id: Optional[str] = None
     added: List[str] = field(default_factory=list)
     removed: List[str] = field(default_factory=list)
     modified: List[str] = field(default_factory=list)
+    missing_artifacts: List[str] = field(default_factory=list)
+    integrity_errors: List[str] = field(default_factory=list)
     kitehut_version_mismatch: bool = False
 
     @property
     def is_fresh(self) -> bool:
         return self.state == "fresh"
+
+    @property
+    def is_complete(self) -> bool:
+        return self.state == "fresh" and self.generation_status == "complete"
 
     def to_dict(self) -> dict:
         return {
@@ -108,9 +116,12 @@ class FreshnessReport:
             "message": self.message,
             "generated_at": self.generated_at,
             "generation_status": self.generation_status,
+            "generation_id": self.generation_id,
             "added": self.added,
             "removed": self.removed,
             "modified": self.modified,
+            "missing_artifacts": self.missing_artifacts,
+            "integrity_errors": self.integrity_errors,
             "kitehut_version_mismatch": self.kitehut_version_mismatch,
         }
 
