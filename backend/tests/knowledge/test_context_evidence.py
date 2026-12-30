@@ -71,6 +71,30 @@ def test_evidence_supported_with_real_spans(analyzed):
         assert (repo / s["path"]).exists()
 
 
+def test_explicit_target_file_precedes_ambiguous_symbol_matches(tmp_path):
+    from tests.knowledge.conftest import write_tree
+
+    files = {
+        f"pkg/module_{index}.py": "def group():\n    return 'selected'\n"
+        for index in range(12)
+    }
+    repo = write_tree(tmp_path / "ambiguous", files)
+    assert generate(repo).ok
+
+    report = collect_evidence(
+        repo,
+        "group is defined",
+        target_file="pkg/module_11.py",
+        expected_pattern="def group",
+        verify=True,
+    )
+
+    assert report.spans[0]["path"] == "pkg/module_11.py"
+    assert report.spans[0]["ambiguous"] is False
+    assert report.spans[0]["verified"] is True
+    assert report.verdict == "VERIFIED", report.to_dict()
+
+
 def test_evidence_missing_file_is_not_supported(analyzed):
     repo, _ = analyzed
     r = collect_evidence(repo, "function ghost exists", target_file="pkg/ghost.py", verify=True)

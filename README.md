@@ -15,7 +15,7 @@ Analyze Repository → Build Code Graph → Generate Repository Knowledge
 
 Everything runs on your machine. Core analysis needs no network, no API key, and no LLM.
 
-> **Status: v0.2.0 (proposed release, not yet tagged).** Python repositories only.
+> **Status: v1.0.0 release candidate.** The hardening branch is not release approved; see [release readiness](docs/RELEASE_READINESS.md). Python repositories only.
 > See [Limitations](#limitations) and [docs/FEATURES.md](docs/FEATURES.md) for what is and
 > is not implemented.
 
@@ -229,14 +229,14 @@ What was actually verified (and what was not) is spelled out in
 
 ```bash
 cd backend
-pip install -e ".[dev]"
-pytest -q
+uv sync --locked --extra dev
+uv run --locked pytest -q
 ```
 
 Tests use temporary repositories and never touch your real repository or databases. Results of
 the v0.1.0 release verification run are in [TEST_REPORT.md](TEST_REPORT.md) (historical). Later
-v0.2.0 development test results are recorded in CI and local test logs, not in that v0.1.0
-report.
+Release candidate validation results and outstanding checks are recorded in
+[docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md).
 
 ## Performance
 
@@ -266,11 +266,11 @@ Complete list: [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 
 ## Roadmap
 
-Planned, **not** implemented: more languages (TypeScript first);
-incremental graph updates; embedding-assisted retrieval via the existing retrieval stack; a
-token-savings benchmark with a real tokenizer; verified Codex end-to-end test; consolidating the
-legacy context/retrieval modules ([audit](docs/architecture/CONTEXT_AUDIT.md)); a frontend
-graph explorer wired to `.kitehut/`.
+Planned, **not** implemented: more languages (TypeScript first); embedding-assisted retrieval;
+a token-savings benchmark with a real tokenizer; consolidating the legacy context/retrieval
+modules ([audit](docs/architecture/CONTEXT_AUDIT.md)); a frontend graph explorer wired to
+`.kitehut/`. `refresh` currently performs a deterministic repository rebuild and reuses unchanged
+generated artifacts; it is not a partial file-level graph update.
 
 ## Optional legacy features
 

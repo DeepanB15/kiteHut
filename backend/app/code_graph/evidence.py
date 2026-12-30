@@ -482,12 +482,15 @@ def _plan_locations(
         seen.add(key)
         locations.append(location)
 
+    # An explicit claim target is authoritative. Add it before broad symbol
+    # navigation so an ambiguous name shared by many files cannot consume the
+    # location budget and hide the file the caller asked us to verify.
+    for location in _claim_target_locations(claim, graph, diagnostics):
+        add(location)
+
     if graph is not None:
         for location in _named_symbol_locations(claim, graph, diagnostics):
             add(location)
-
-    for location in _claim_target_locations(claim, graph, diagnostics):
-        add(location)
 
     if graph is not None and depth > 0:
         for location in _relationship_locations(

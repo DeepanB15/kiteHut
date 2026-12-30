@@ -6,6 +6,11 @@ Tests: Root Cause, Recommendations, Blast Radius, Effort, Action Plan, Health Sc
 Run: cd backend && python -m tests.test_phase7_integration
 """
 
+# Standalone integration harness; helpers return bool for its custom runner.
+# CI executes this module explicitly instead of collecting it with pytest.
+__test__ = False
+
+
 from app.models.scored_finding import (
     ScoredFinding, SeverityResult, ImpactResult, ExploitabilityResult,
 )

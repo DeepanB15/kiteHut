@@ -17,7 +17,7 @@
 services:
   frontend:
     build: ./frontend
-    container_name: repolens-frontend
+    container_name: kitehut-frontend
     ports:
       - "8080:80"
     depends_on:
@@ -27,13 +27,13 @@ services:
 
   backend:
     build: ./backend
-    container_name: repolens-backend
+    container_name: kitehut-backend
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql://repolens:repolens_password@postgres:5432/repolens_db
-      POSTGRES_USER: repolens
-      POSTGRES_PASSWORD: repolens_password
-      POSTGRES_DB: repolens_db
+      DATABASE_URL: postgresql://${POSTGRES_USER:-kitehut}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-kitehut_db}
+      POSTGRES_USER: ${POSTGRES_USER:-kitehut}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-kitehut_db}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       # Ollama service name (available only when started with --profile ai)
@@ -59,11 +59,11 @@ services:
 
   postgres:
     image: postgres:16
-    container_name: repolens-postgres
+    container_name: kitehut-postgres
     environment:
-      POSTGRES_USER: repolens
-      POSTGRES_PASSWORD: repolens_password
-      POSTGRES_DB: repolens_db
+      POSTGRES_USER: ${POSTGRES_USER:-kitehut}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-kitehut_db}
     ports:
       - "5432:5432"
     volumes:
@@ -81,7 +81,7 @@ services:
   #     docker exec repolens-ollama ollama pull qwen3:4b
   ollama:
     image: ollama/ollama:latest
-    container_name: repolens-ollama
+    container_name: kitehut-ollama
     profiles: ["ai"]
     volumes:
       - ollama_data:/root/.ollama

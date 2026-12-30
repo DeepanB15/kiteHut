@@ -3,6 +3,7 @@ Unit tests for RepoLens Tool Subsystem and Sandboxing.
 """
 
 from pathlib import Path
+import shlex
 import pytest
 
 from app.agent.permissions.manager import PermissionManager
@@ -24,8 +25,8 @@ from app.tools.git_tools import (
     GitStatusTool,
 )
 from app.tools.registry import create_default_tool_registry
-from app.tools.sandbox import CommandValidator, PathValidator, SecurityViolationError
-from app.tools.terminal_tools import RunCommandTool
+from app.tools.sandbox import CommandValidator, PathValidator, SecurityViolationError, quote_shell_argument
+from app.tools.terminal_tools import RunCommandTool, RunTestsTool
 
 
 def test_path_validator_security(temp_workspace):
@@ -58,6 +59,36 @@ def test_command_validator_security():
 
     # Safe commands pass
     CommandValidator.validate_command("pytest tests/")
+
+
+def test_shell_argument_quoting_preserves_one_argument():
+    value = "tests; echo injected"
+    quoted = quote_shell_argument(value)
+    if __import__("os").name != "nt":
+        assert shlex.split(quoted) == [value]
+    else:
+        assert quoted.startswith('"') and quoted.endswith('"')
+
+
+def test_auto_detected_test_path_is_confined_and_quoted(temp_workspace, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    (temp_workspace / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    target = temp_workspace / "tests; echo injected"
+    target.mkdir()
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    RunTestsTool().run(repository_path=str(temp_workspace), path=target.name)
+    command = captured["command"]
+    assert command.endswith(quote_shell_argument(target.name))
+    with pytest.raises(SecurityViolationError):
+        RunTestsTool().run(repository_path=str(temp_workspace), path="../outside")
     CommandValidator.validate_command("git status")
     CommandValidator.validate_command("ruff check src/")
 

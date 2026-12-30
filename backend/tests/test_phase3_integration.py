@@ -9,6 +9,12 @@ into the pipeline, and validates outcomes.
 Run: cd backend && python -m tests.test_phase3_integration
 """
 
+# This module is a standalone integration harness. Its test_* helpers return
+# bool values for the custom runner and are executed explicitly in CI; pytest
+# must not collect them as assertion-based tests.
+__test__ = False
+
+
 import shutil
 import tempfile
 from pathlib import Path

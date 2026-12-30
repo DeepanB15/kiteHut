@@ -16,7 +16,13 @@ from typing import Any, Dict, Optional
 
 from app.agent.permissions.policies import PermissionType, RiskLevel
 from app.tools.base import BaseTool
-from app.tools.sandbox import CommandValidator, PathValidator, clamp_timeout, safe_subprocess_env
+from app.tools.sandbox import (
+    CommandValidator,
+    PathValidator,
+    clamp_timeout,
+    quote_shell_argument,
+    safe_subprocess_env,
+)
 
 
 class RunCommandTool(BaseTool):
@@ -123,16 +129,18 @@ class RunTestsTool(BaseTool):
             cmd = test_command
         else:
             # Auto-detect test command
+            safe_path = PathValidator.resolve_safe_path(path, str(repo_root)) if path else None
+            path_arg = f" {quote_shell_argument(str(safe_path.relative_to(repo_root)))}" if safe_path else ""
             if (repo_root / "pytest.ini").exists() or (repo_root / "pyproject.toml").exists() or any(repo_root.glob("test_*.py")):
-                cmd = f'"{py_exec}" -m pytest {path}' if path else f'"{py_exec}" -m pytest'
+                cmd = f'{quote_shell_argument(py_exec)} -m pytest{path_arg}'
             elif (repo_root / "package.json").exists():
-                cmd = f"npm test -- {path}" if path else "npm test"
+                cmd = f"npm test --{path_arg}" if path_arg else "npm test"
             elif (repo_root / "Cargo.toml").exists():
-                cmd = f"cargo test {path}" if path else "cargo test"
+                cmd = f"cargo test{path_arg}"
             elif (repo_root / "pom.xml").exists():
                 cmd = "mvn test"
             else:
-                cmd = f'"{py_exec}" -m pytest {path}' if path else f'"{py_exec}" -m pytest'
+                cmd = f'{quote_shell_argument(py_exec)} -m pytest{path_arg}'
 
         CommandValidator.validate_command(cmd)
         bounded_timeout = clamp_timeout(timeout, default=30, maximum=300)
@@ -185,7 +193,8 @@ class RunLinterTool(BaseTool):
         **kwargs,
     ) -> str:
         repo_root = Path(repository_path).resolve()
-        target = path or "."
+        safe_path = PathValidator.resolve_safe_path(path, str(repo_root)) if path else repo_root
+        target = quote_shell_argument(str(safe_path.relative_to(repo_root)) if safe_path != repo_root else ".")
 
         if linter_command:
             cmd = linter_command
@@ -238,7 +247,8 @@ class RunTypecheckTool(BaseTool):
         **kwargs,
     ) -> str:
         repo_root = Path(repository_path).resolve()
-        target = path or "."
+        safe_path = PathValidator.resolve_safe_path(path, str(repo_root)) if path else repo_root
+        target = quote_shell_argument(str(safe_path.relative_to(repo_root)) if safe_path != repo_root else ".")
 
         if typecheck_command:
             cmd = typecheck_command
