@@ -61,7 +61,7 @@ def parse_added_lines(patch: str | None) -> list[AddedLine]:
     new-file line numbers.
 
     Handles multiple @@ hunks and ignores diff headers, removed
-    lines, and "\ No newline at end of file" markers.
+    lines, and "\\ No newline at end of file" markers.
     """
     if not patch:
         return []

@@ -15,7 +15,7 @@ cd kiteHut/backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .                     # developers: pip install -e ".[dev]"
-kitehut --version                    # kitehut, version 0.2.0 (proposed release)
+kitehut --version                    # kitehut, version 1.0.0
 ```
 
 **Windows (PowerShell)**
@@ -28,7 +28,7 @@ kitehut --version
 ```
 
 ## Non-editable install
-`pip install ./backend` installs the `kitehut` command and the `app` package. Verified in a fresh virtualenv, running from outside the source tree (v0.1.0 verification; re-check after the 0.2.0 version bump).
+`pip install ./backend` installs the `kitehut` command and the `app` package. The release candidate's clean-environment validation is tracked in [RELEASE_READINESS.md](../RELEASE_READINESS.md).
 
 > **Note:** the package's top-level import name is `app` (inherited from the project layout). Install KiteHut in its own virtualenv to avoid clashing with another package called `app`.
 
@@ -38,8 +38,18 @@ dependencies are installed by default.** That currently includes packages used b
 legacy API/agent/dashboard components: FastAPI, uvicorn, LangGraph, SQLAlchemy, psycopg, httpx,
 reportlab, GitPython and networkx. The core graph/context/evidence code uses only a subset
 (standard library plus pydantic, click, colorama, mcp), but dependency separation is **not**
-implemented and a lightweight core-only installation is **not** available. `mcp>=1.2,<2.0`;
-`mcp` 2.x is **not** supported.
+implemented and a lightweight core-only installation is **not** available. KiteHut currently
+pins the MCP Python SDK to 1.30.0; MCP SDK 2.x is **not** supported.
+
+## Locked developer setup
+
+```bash
+cd backend
+uv sync --locked --extra dev
+uv run --locked pytest -q
+```
+
+`backend/uv.lock` contains the cross-platform Python dependency resolution used by CI.
 
 ## Verify the installation
 
@@ -53,7 +63,7 @@ On Windows PowerShell, copy the sample with `Copy-Item -Recurse ..\examples\demo
 and run the same `kitehut` commands. You can also run `../scripts/demo.sh`.
 
 ## Optional/legacy components
-- **Legacy API/dashboard:** `docker compose up` or see `start-backend.bat` / `start-frontend.bat`. Copy `backend/.env.example` to `backend/.env` first (placeholders only; never commit `.env`). These components are experimental and not required for the `.kitehut/` workflow.
+- **Legacy API/dashboard:** copy the repository-root `.env.example` to `.env`, set `POSTGRES_PASSWORD`, then run `docker compose up --build`. Never commit `.env`. These components are experimental and not required for the `.kitehut/` workflow.
 - **LLM features** (`ask`, `review`, `fix`): need a local Ollama; not required for anything in this document.
 
 ## Uninstall

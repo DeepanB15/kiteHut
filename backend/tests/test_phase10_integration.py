@@ -12,6 +12,11 @@ Run (harness):  cd backend && python -m tests.test_phase10_integration
 Run (pytest):   cd backend && pytest tests/test_phase10_integration.py -q
 """
 
+# Standalone integration harness; helpers return bool for its custom runner.
+# CI executes this module explicitly instead of collecting it with pytest.
+__test__ = False
+
+
 import atexit
 import json
 import os

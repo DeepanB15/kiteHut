@@ -202,8 +202,7 @@ export default function FindingDetailPage() {
               onChange={(e) => setNote(e.target.value)}
               placeholder="Note (optional)"
               className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm flex-1 min-w-40"
-            >
-            </input>
+            />
             <button
               onClick={handleStatusChange}
               disabled={!status || saving}

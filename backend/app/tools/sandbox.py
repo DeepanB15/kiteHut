@@ -17,6 +17,7 @@ reduce accidental damage, they do not contain a determined attacker.
 from pathlib import Path
 import os
 import re
+import shlex
 from typing import Dict, Optional
 
 from app.core.path_guard import PathContainmentError, resolve_repository_path
@@ -231,12 +232,25 @@ class CommandValidator:
             raise SecurityViolationError(
                 f"Command is longer than {cls.MAX_COMMAND_LENGTH} characters."
             )
-
         for pattern in cls.DANGEROUS_PATTERNS:
             if re.search(pattern, cmd_clean, re.IGNORECASE):
                 raise SecurityViolationError(
                     f"Command blocked by safety policy: matched dangerous pattern '{pattern}'"
                 )
+
+
+def quote_shell_argument(value: str) -> str:
+    """Quote a single argument for the host shell used by ``shell=True``.
+
+    These quotes prevent argument injection; they do not sandbox a command.
+    Explicit command strings remain intentionally executable after opt-in.
+    """
+    value = str(value)
+    if os.name == "nt":
+        import subprocess
+
+        return subprocess.list2cmdline([value])
+    return shlex.quote(value)
 
 
 #: Environment variables passed to agent shell commands (allowlist).

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.0 (release candidate; not published)
+
+This hardening branch records candidate changes. Release approval is pending full acceptance
+validation in [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md).
+
+### Changed
+- Updated Python application and package metadata to 1.0.0.
+- Raised vulnerable Python dependency floors and selected MCP Python SDK 1.30.0.
+- Updated the npm lockfile to patched dependency versions; baseline `npm audit` findings were resolved.
+- Replaced the hardcoded-path, module-skipping graph browser tests with generated temporary fixtures and added Chromium installation to CI.
+- Added Python and npm advisory scans, Gitleaks secret scanning, and release-branch CI triggers.
+
+### Pending
+- Full backend and browser suite, external-repository workflow, real Claude Code and Codex client checks, Linux/Docker installation validation, Python advisory scan, benchmarks, and release artifact validation.
+
 ## 0.2.0 (proposed, not yet tagged)
 
 Release identity for the graph-intelligence work committed after 0.1.0. No release date is set.

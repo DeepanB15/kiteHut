@@ -115,8 +115,13 @@ export const useRemediateFinding = () => {
 };
 
 export function useAgentWebSocket(taskId: string | null | undefined) {
-  const [isConnected, setIsConnected] = useState(false);
-  const [taskState, setTaskState] = useState<AgentTaskResponse | null>(null);
+  const [connectedTaskId, setConnectedTaskId] = useState<string | null>(null);
+  const isConnected = Boolean(taskId && connectedTaskId === taskId);
+  const [taskStateEntry, setTaskStateEntry] = useState<{
+    taskId: string;
+    state: AgentTaskResponse;
+  } | null>(null);
+  const taskState = taskId && taskStateEntry?.taskId === taskId ? taskStateEntry.state : null;
   const [logs, setLogs] = useState<AgentLogEntry[]>([]);
   const [pendingApproval, setPendingApproval] = useState<{
     toolName: string;
@@ -145,15 +150,13 @@ export function useAgentWebSocket(taskId: string | null | undefined) {
 
   useEffect(() => {
     if (!taskId) {
-      setTaskState(null);
-      setIsConnected(false);
-      setPendingApproval(null);
       return;
     }
+    const activeTaskId = taskId;
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const host = window.location.host;
-    const wsUrl = `${protocol}//${host}/api/v1/agent/ws/${taskId}`;
+    const wsUrl = `${protocol}//${host}/api/v1/agent/ws/${activeTaskId}`;
 
     function connect() {
       try {
@@ -161,11 +164,12 @@ export function useAgentWebSocket(taskId: string | null | undefined) {
         socketRef.current = ws;
 
         ws.onopen = () => {
-          setIsConnected(true);
+          setConnectedTaskId(activeTaskId);
+          setPendingApproval(null);
           addLog({
             timestamp: new Date().toISOString(),
             type: 'info',
-            message: `Connected to Agent Task ${taskId} live stream.`,
+            message: `Connected to Agent Task ${activeTaskId} live stream.`,
           });
           // Request initial state
           ws.send(JSON.stringify({ action: 'get_state' }));
@@ -187,8 +191,8 @@ export function useAgentWebSocket(taskId: string | null | undefined) {
 
               case 'task_state':
                 if (data.state) {
-                  setTaskState(data.state);
-                  queryClient.setQueryData(['agentTask', taskId], data.state);
+                  setTaskStateEntry({ taskId: activeTaskId, state: data.state });
+                  queryClient.setQueryData(['agentTask', activeTaskId], data.state);
                   if (data.state.status === 'WAITING_APPROVAL') {
                     const currentStep = data.state.plan?.steps[data.state.current_step_index];
                     if (currentStep) {
@@ -323,12 +327,12 @@ export function useAgentWebSocket(taskId: string | null | undefined) {
         };
 
         ws.onclose = () => {
-          setIsConnected(false);
+          setConnectedTaskId(null);
         };
 
         ws.onerror = (err) => {
           console.error('Agent WebSocket error:', err);
-          setIsConnected(false);
+          setConnectedTaskId(null);
         };
       } catch (e) {
         console.error('WebSocket connection initialization failed:', e);
@@ -337,12 +341,16 @@ export function useAgentWebSocket(taskId: string | null | undefined) {
 
     connect();
 
+    const activeSocket = socketRef.current;
+    const activeReconnectTimeout = reconnectTimeoutRef.current;
     return () => {
-      if (reconnectTimeoutRef.current) {
-        clearTimeout(reconnectTimeoutRef.current);
+      if (activeReconnectTimeout) {
+        clearTimeout(activeReconnectTimeout);
       }
-      if (socketRef.current) {
-        socketRef.current.close();
+      if (activeSocket) {
+        activeSocket.close();
+      }
+      if (socketRef.current === activeSocket) {
         socketRef.current = null;
       }
     };
@@ -386,7 +394,7 @@ export function useAgentWebSocket(taskId: string | null | undefined) {
     isConnected,
     taskState,
     logs,
-    pendingApproval,
+    pendingApproval: taskId ? pendingApproval : null,
     runTask,
     approveTool,
     cancelTask,

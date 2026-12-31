@@ -158,7 +158,7 @@ def test_console_script_version():
     assert result.returncode == 0, result.stderr
     from app import __version__
 
-    assert __version__ in result.stdout  # release version is 0.1.0 (was a hardcoded 2.0.0)
+    assert __version__ in result.stdout  # release version is sourced from app metadata
 
 
 def test_installed_distribution_metadata_matches_pyproject():

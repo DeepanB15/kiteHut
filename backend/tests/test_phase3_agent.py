@@ -194,4 +194,4 @@ def test_cli_version_reports_package_version():
     assert result.exit_code == 0
     from app import __version__
 
-    assert __version__ in result.output  # 0.1.0; previously a hardcoded 2.0.0
+    assert __version__ in result.output  # version output follows package metadata

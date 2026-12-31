@@ -7,6 +7,11 @@ Tests the scoring and prioritization pipeline:
 Run: cd backend && python -m tests.test_phase4_integration
 """
 
+# Standalone integration harness; helpers return bool for its custom runner.
+# CI executes this module explicitly instead of collecting it with pytest.
+__test__ = False
+
+
 import shutil
 import tempfile
 from pathlib import Path

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Bot,
@@ -41,17 +41,8 @@ export default function AgentConsolePage() {
   const tasks = tasksData?.tasks || [];
 
   // Selected Task ID (from URL or first available)
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(
-    paramTaskId || null
-  );
-
-  useEffect(() => {
-    if (paramTaskId) {
-      setSelectedTaskId(paramTaskId);
-    } else if (tasks.length > 0 && !selectedTaskId) {
-      setSelectedTaskId(tasks[0].task_id);
-    }
-  }, [paramTaskId, tasks, selectedTaskId]);
+  const [selectedTaskOverride, setSelectedTaskOverride] = useState<string | null>(null);
+  const selectedTaskId = paramTaskId || selectedTaskOverride || tasks[0]?.task_id || null;
 
   const { data: serverTask, refetch: refetchTask } = useAgentTask(selectedTaskId);
 
@@ -89,7 +80,7 @@ export default function AgentConsolePage() {
   const [autoAllowSafe, setAutoAllowSafe] = useState(true);
 
   const handleSelectTask = (id: string) => {
-    setSelectedTaskId(id);
+    setSelectedTaskOverride(id);
     navigate(`/agent/${id}`);
     clearLogs();
   };
@@ -106,7 +97,7 @@ export default function AgentConsolePage() {
       });
       setIsNewTaskModalOpen(false);
       setNewGoal('');
-      setSelectedTaskId(created.task_id);
+      setSelectedTaskOverride(created.task_id);
       navigate(`/agent/${created.task_id}`);
     } catch (err) {
       console.error('Failed to create agent task:', err);

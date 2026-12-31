@@ -1,4 +1,4 @@
-# Feature status — v0.2.0 (proposed)
+# Feature status — 1.0.0 release candidate
 
 Full table with notes: [docs/FEATURES.md](docs/FEATURES.md).
 
@@ -7,4 +7,5 @@ Full table with notes: [docs/FEATURES.md](docs/FEATURES.md).
 **EXPERIMENTAL:** optional legacy agent/LLM features, GitHub PR analysis, FastAPI service, React dashboard (tests pass; not re-validated live; dashboard not wired to `.kitehut/`).
 **PLANNED:** incremental updates; embedding-assisted retrieval; token-savings benchmark; frontend graph explorer.
 **NOT IMPLEMENTED:** non-Python languages; separate lightweight core-only install.
+**RELEASE STATUS:** candidate only; see [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md). `refresh` rebuilds the repository graph deterministically and reuses unchanged artifacts; it is not incremental file-level graph analysis.
 **LICENSE:** MIT (`LICENSE`, Copyright (c) 2026 Deepan B), shipped in the wheel and sdist. Covers KiteHut's own code only; third-party dependencies keep their own licenses.

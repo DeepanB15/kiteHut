@@ -7,6 +7,11 @@ Uses SQLite in-memory for fast, isolated tests.
 Run: cd backend && python -m tests.test_phase5_integration
 """
 
+# Standalone integration harness; helpers return bool for its custom runner.
+# CI executes this module explicitly instead of collecting it with pytest.
+__test__ = False
+
+
 import os
 import tempfile
 from datetime import datetime, timezone
