@@ -9,7 +9,7 @@
 #
 # Services:
 #     frontend  React + Nginx on http://localhost:8080
-#     backend   FastAPI on http://localhost:8000
+#     backend   FastAPI on http://localhost:8001
 #     postgres  Persistent database
 #     ollama    Optional local LLM (profile: ai)
 # ============================================================
@@ -19,7 +19,7 @@ services:
     build: ./frontend
     container_name: kitehut-frontend
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -43,7 +43,7 @@ services:
       LOG_LEVEL: info
       RATE_LIMIT_PER_MINUTE: "120"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8001:8000"
     volumes:
       - repolens_workspace:/app/workspace
     depends_on:
@@ -64,12 +64,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-kitehut}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-kitehut_db}
-    ports:
-      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U repolens -d repolens_db"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -86,7 +84,7 @@ services:
     volumes:
       - ollama_data:/root/.ollama
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 30s

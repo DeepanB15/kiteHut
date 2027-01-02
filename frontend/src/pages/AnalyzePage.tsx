@@ -81,7 +81,7 @@ export default function AnalyzePage() {
   return (
     <div className="max-w-2xl mx-auto mt-16">
       <div className="text-center mb-10">
-        <h1 className="text-4xl font-bold text-gray-900 mb-3">RepoLens</h1>
+        <h1 className="text-4xl font-bold text-gray-900 mb-3">KiteHut</h1>
         <p className="text-gray-600 text-lg">AI-Powered Repository Intelligence</p>
       </div>
 

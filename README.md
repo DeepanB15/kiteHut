@@ -108,6 +108,8 @@ import package is named `app`, so use a dedicated virtualenv.
 
 More options (including a non-editable install): [docs/installation/INSTALLATION.md](docs/installation/INSTALLATION.md).
 
+The optional Docker dashboard is loopback-only by default. It has no general user authentication and is not a supported remote deployment. See the [Docker network security boundary](docs/installation/INSTALLATION.md#docker-network-security-boundary) before changing published ports.
+
 ## Quick start
 
 Run these from the `backend/` directory (or anywhere, once the CLI is installed):

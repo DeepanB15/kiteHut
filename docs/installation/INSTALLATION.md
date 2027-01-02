@@ -66,5 +66,13 @@ and run the same `kitehut` commands. You can also run `../scripts/demo.sh`.
 - **Legacy API/dashboard:** copy the repository-root `.env.example` to `.env`, set `POSTGRES_PASSWORD`, then run `docker compose up --build`. Never commit `.env`. These components are experimental and not required for the `.kitehut/` workflow.
 - **LLM features** (`ask`, `review`, `fix`): need a local Ollama; not required for anything in this document.
 
+## Docker network security boundary
+
+The Compose stack publishes the frontend, backend API, PostgreSQL, and optional Ollama ports on `127.0.0.1` only. Other machines on the network cannot connect through those published ports by default. Containers communicate with one another over Compose's private network.
+
+The legacy dashboard API does not have general user authentication. Loopback binding limits remote network access; it does not isolate the API from other processes running as the same user or from browser content that can reach localhost. Do not change the published bindings to `0.0.0.0` or forward these ports from a router.
+
+Remote deployment is not currently a supported KiteHut mode. A future remote deployment must put the application behind a maintained authentication and authorization gateway with TLS, keep the backend and database ports private, and define repository-level access policy. The agent API's token and repository allowlist protect only its agent routes; they do not authenticate the rest of the API. Do not treat CORS as authentication.
+
 ## Uninstall
 `pip uninstall kitehut`. To remove generated knowledge from a project, delete its `.kitehut/` folder; KiteHut never deletes it for you.

@@ -23,7 +23,7 @@ export default function Sidebar() {
     <aside className="w-56 bg-gray-900 text-white min-h-screen p-4 flex flex-col">
       <div className="flex items-center gap-2 mb-8 px-2">
         <Home className="h-6 w-6 text-blue-400" />
-        <span className="text-xl font-bold">RepoLens</span>
+        <span className="text-xl font-bold">KiteHut</span>
       </div>
       <nav className="flex flex-col gap-1">
         {links.map((link) => (
