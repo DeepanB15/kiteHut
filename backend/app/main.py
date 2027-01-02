@@ -16,6 +16,7 @@ from urllib.parse import urljoin
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.routes import router as api_router
@@ -88,7 +89,7 @@ def health_check():
 
 
 @app.get("/ready")
-def readiness_check():
+def readiness_check() -> JSONResponse:
     """
     Readiness probe: verifies core dependencies.
 
@@ -121,16 +122,19 @@ def readiness_check():
     services["ollama"] = ollama_status
 
     if db_status != "healthy":
-        return {
-            "status": "not_ready",
-            "services": services,
-        }
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "services": services},
+        )
 
     # Database healthy; Ollama optional -> degraded when missing
-    return {
-        "status": "ready" if ollama_status == "healthy" else "degraded",
-        "services": services,
-    }
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "ready" if ollama_status == "healthy" else "degraded",
+            "services": services,
+        },
+    )
 
 
 # ============================================================

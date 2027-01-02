@@ -1,10 +1,42 @@
 ﻿# Release 1.0 Readiness Audit
 
 Audit branch: `release-hardening-1.0`
-Baseline commit: `8453d0f`
-Audit date: 2026-12-30
+Baseline commit: `099d5d1ea8dcf7d25934fb28f7c93eb057161d26`
+Implementation verification date: 2026-12-31
 
 This record distinguishes completed checks from items that could not be run. It does not approve a release.
+
+## Follow-up implementation evidence (2026-12-31)
+
+Changes in this worktree bind all published Compose ports to loopback, make `/ready` return
+503 when PostgreSQL `SELECT 1` fails, use Compose-variable-based `pg_isready`, use a frozen
+`uv.lock` sync in the backend image, and split Python, npm, and Gitleaks scans into independent
+CI jobs. React application E2E tests are separate from the existing generated-graph browser
+tests. These are worktree changes; they have not been pushed, so GitHub Actions has not run
+against them.
+
+| Check | Current result | Evidence / limitation |
+|---|---|---|
+| Python dependency lock | Passed | `cd backend && uv lock --check` |
+| Full backend suite | Passed with skips | `cd backend && uv run --locked pytest -q`: 1,429 passed, 12 skipped in 827.50 s. |
+| Backend readiness behavior | Passed | Unit tests cover HTTP 200 for a successful `SELECT 1` and HTTP 503 for a connection failure. |
+| Compose port and healthcheck configuration | Passed | `docker compose config -q` and readiness configuration test; backend healthcheck uses `curl -f /ready`, which treats 503 as failure. |
+| Docker image build and runtime | Environment-blocked | Docker CLI configuration parsed, but no Docker daemon is available to build or start the changed image. |
+| Frontend lint and production build | Passed | `npm run lint`; `npm run build`. Vite reports the existing 801.96 kB minified JS chunk warning. |
+| React application E2E | Passed | `npm run test:e2e`: 4 tests passed, covering startup/navigation/empty state, repository listing and analysis progress, API validation feedback, and backend 503 feedback. |
+| Frontend dependency audit | Passed | `npm audit --audit-level=moderate`: 0 vulnerabilities. |
+| Python dependency audit | Failed, release-blocking | The current dependency tree still contains Pillow 13.0.0, reported as CVE-2026-137940; no fixed release is declared by the advisory. |
+| Documentation consistency and whitespace | Passed | `python scripts/check_docs.py`; `git diff --check`. |
+| PostgreSQL runtime / Docker health transition | Environment-blocked | No Docker daemon or PostgreSQL service is available. Compose config and HTTP behavior are unit-tested, but an actual container health transition was not observed. |
+| Hosted CI after these changes | Not run | Changes are uncommitted and the user prohibited pushing. The prior baseline Actions run is historical evidence only and does not validate this worktree. |
+| Gitleaks after workflow split | Not run | The independent hosted job is configured, but no hosted run has executed. |
+| Alembic fresh-install and existing-schema upgrade | Deferred for migration safety | The application currently calls `Base.metadata.create_all` during import and has no Alembic history. There is no representative PostgreSQL instance here to establish a trustworthy baseline or verify upgrades against existing user data. No schema migration was generated or applied. |
+
+### Hosted CI evidence for the verified baseline
+
+GitHub Actions run [52978689233](https://github.com/DeepanB15/kiteHut/actions/runs/52978689233) was run on the verified baseline before these worktree edits. Documentation, Docker image build, package build/install, backend tests on Python 3.11 and 3.12, and frontend build passed. The combined security job failed at the Python audit on Pillow; npm audit and Gitleaks were skipped because they were later steps in that same job. The workflow edits above separate those scans, but their hosted results remain pending because no push was made.
+
+Remote mode remains unsupported. The Docker stack is local-only by default; a future remote deployment needs a maintained authentication and authorization gateway with TLS, private backend/database networking, and an explicit repository access policy. The application does not currently authenticate general API routes.
 
 ## Findings
 
